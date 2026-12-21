@@ -1,0 +1,183 @@
+// Prisma schema for IngatObat.
+//
+// Portability notes (SQLite locally, Postgres-ready):
+// - Status/enum-like fields are plain strings validated by Zod in lib/validation.ts
+//   (SQLite has limited enum support).
+// - String lists (times, allergies) are stored as JSON-encoded strings and
+//   parsed through lib/lists.ts.
+// - All timestamps are UTC instants. Calendar dates (startDate/endDate) are
+//   WIB calendar dates stored as "YYYY-MM-DD" strings, so they compare
+//   lexicographically and never shift with server time zones.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions          Session[]
+  profile           Profile?
+  medications       Medication[]
+  doseEvents        DoseEvent[]
+  pushSubscriptions PushSubscription[]
+  chatMessages      ChatMessage[]
+  pendingActions    PendingAction[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  // SHA-256 of the random session token; the raw token only lives in the cookie.
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Profile {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  age             Int?
+  sex             String? // "male" | "female"
+  weightKg        Float?
+  allergies       String   @default("[]") // JSON string[]
+  intolerances    String   @default("[]") // JSON string[]
+  pregnancyStatus String? // "none" | "pregnant" | "breastfeeding" | "not_applicable"
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Medication {
+  id              String    @id @default(cuid())
+  userId          String
+  name            String
+  strength        String? // e.g. "500 mg"
+  form            String? // e.g. "tablet", "kapsul", "sirup"
+  instructions    String? // e.g. "1 tablet, sesudah makan"
+  notes           String? // e.g. "hindari susu"
+  timesOfDay      String // JSON string[] of "HH:mm" in WIB, sorted
+  startDate       String // WIB date "YYYY-MM-DD"
+  endDate         String? // WIB date "YYYY-MM-DD", inclusive
+  quantityPerDose Float     @default(1)
+  unit            String    @default("tablet")
+  stock           Float? // null = stock not tracked
+  // Doses are only generated at or after this instant. Set on create and
+  // whenever timesOfDay changes, so schedule edits never create past doses.
+  scheduleEffectiveFrom DateTime @default(now())
+  archivedAt      DateTime? // soft delete keeps dose history intact
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  doseEvents DoseEvent[]
+
+  @@index([userId])
+}
+
+model DoseEvent {
+  id               String    @id @default(cuid())
+  userId           String
+  medicationId     String
+  scheduledAt      DateTime // UTC instant of the WIB scheduled time
+  status           String    @default("pending") // pending | snoozed | taken | skipped | missed
+  snoozedUntil     DateTime?
+  snoozeCount      Int       @default(0)
+  takenAt          DateTime?
+  quantityDeducted Float? // exact amount removed from stock, restored on undo
+  skipReason       String?
+  notifiedAt       DateTime? // last push sent; prevents duplicate notifications
+  statusChangedAt  DateTime?
+  statusChangedBy  String? // "user" | "assistant" | "system"
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  medication Medication      @relation(fields: [medicationId], references: [id], onDelete: Cascade)
+  logs       DoseStatusLog[]
+
+  @@unique([medicationId, scheduledAt])
+  @@index([userId, scheduledAt])
+  @@index([status, scheduledAt])
+}
+
+// Append-only audit trail of every dose status change (who and when).
+model DoseStatusLog {
+  id          String   @id @default(cuid())
+  doseEventId String
+  fromStatus  String
+  toStatus    String
+  actor       String // "user" | "assistant" | "system"
+  detail      String?
+  createdAt   DateTime @default(now())
+
+  doseEvent DoseEvent @relation(fields: [doseEventId], references: [id], onDelete: Cascade)
+
+  @@index([doseEventId])
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model ChatMessage {
+  id        String   @id @default(cuid())
+  userId    String
+  role      String // "user" | "assistant"
+  content   String
+  cards     String? // JSON ChatCard[] rendered under assistant messages
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+// A mutation proposed by the assistant. Nothing is written to medications or
+// doses until the user confirms; the confirm endpoint executes the stored,
+// already-validated args and never trusts arguments sent by the client.
+model PendingAction {
+  id         String    @id @default(cuid())
+  userId     String
+  tool       String // "create_reminder" | "log_dose"
+  args       String // JSON, validated with the tool's Zod schema
+  summary    String // JSON summary shown on the confirmation card
+  status     String    @default("pending") // pending | executing | executed | cancelled | failed
+  expiresAt  DateTime
+  executedAt DateTime?
+  result     String? // JSON result or error message
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+}
