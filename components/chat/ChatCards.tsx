@@ -55,6 +55,18 @@ function ConfirmCard({ card, onDone }: { card: Extract<ChatCard, { kind: "confir
           </div>
         ))}
       </dl>
+      {card.languageMismatch && (
+        <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-2 text-sm text-amber-950" role="alert">
+          <p className="flex items-center gap-1 font-semibold"><IconAlert className="h-4 w-4" /> Periksa jam</p>
+          <p className="mt-1">{card.languageMismatch}</p>
+        </div>
+      )}
+      {card.languageNotes && card.languageNotes.length > 0 && (
+        <details className="mt-3 rounded-xl border border-sky-200 bg-sky-50 p-2 text-sm text-sky-950">
+          <summary className="min-h-8 cursor-pointer font-semibold">Cara kalimat Anda dipahami</summary>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5">{card.languageNotes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+        </details>
+      )}
       {card.warnings.length > 0 && (
         <div className="mt-3 rounded-xl border border-rose-300 bg-rose-50 p-2 text-sm text-rose-950" role="alert">
           <p className="flex items-center gap-1 font-semibold"><IconAlert className="h-4 w-4" /> Peringatan dari profil Anda</p>
@@ -88,6 +100,18 @@ export function ChatCardView({ card, onChange }: { card: ChatCard; onChange: () 
           <Link href="/profil" className="mt-1 inline-flex min-h-11 items-center font-semibold text-amber-900 underline underline-offset-4">
             Lengkapi profil →
           </Link>
+        </div>
+      );
+    case "clarify":
+      return (
+        <div className="rounded-2xl border border-sky-300 bg-sky-50 p-3 text-sm text-sky-950" role="status">
+          <p className="font-semibold">Perlu klarifikasi waktu</p>
+          <p className="mt-1">{card.question}</p>
+          <p className="mt-2 flex flex-wrap gap-2">
+            {card.options.map((o) => (
+              <span key={o} className="rounded-full border border-sky-300 bg-white px-3 py-1 font-semibold">{o} WIB</span>
+            ))}
+          </p>
         </div>
       );
     case "emergency":

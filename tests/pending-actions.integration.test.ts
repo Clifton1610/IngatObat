@@ -98,3 +98,34 @@ describe("assistant mutations: propose -> confirm -> execute", () => {
     expect(outcome.cards).toHaveLength(0);
   });
 });
+
+describe("create_reminder language cross-check", () => {
+  beforeEach(resetDb);
+
+  it("warns when proposed times disagree with the user's own words", async () => {
+    const user = await createUser();
+    // An LLM that misreads "setengah 9" as 09:30 (the English "half nine").
+    const outcome = await executeTool(user.id, "create_reminder", { name: "Amlodipine", quantityPerDose: 1, timesOfDay: ["09:30"], sourceText: "setengah 9 pagi" }, at("07:00"));
+    const card = outcome.cards.find((c) => c.kind === "confirm");
+    expect(card && card.kind === "confirm" && card.languageMismatch).toContain("08:30");
+    expect(outcome.result).toHaveProperty("timeMismatchWarning");
+  });
+
+  it("adds 'understood as' notes and no warning when times agree", async () => {
+    const user = await createUser();
+    const outcome = await executeTool(user.id, "create_reminder", { name: "Amlodipine", quantityPerDose: 1, timesOfDay: ["08:30"], sourceText: "setengah 9 pagi" }, at("07:00"));
+    const card = outcome.cards.find((c) => c.kind === "confirm");
+    expect(card && card.kind === "confirm" && card.languageMismatch).toBeFalsy();
+    expect(card && card.kind === "confirm" && card.languageNotes?.[0]).toContain("08:30");
+    // sourceText is not stored as part of the medication.
+    const id = pendingIdFrom(outcome);
+    expect(JSON.parse((await prisma.pendingAction.findUniqueOrThrow({ where: { id } })).args)).not.toHaveProperty("sourceText");
+  });
+
+  it("interpret_schedule is read-only and returns clarification for ambiguous times", async () => {
+    const user = await createUser();
+    const outcome = await executeTool(user.id, "interpret_schedule", { text: "jam 7" }, at("07:00"));
+    expect(outcome.cards[0]).toMatchObject({ kind: "clarify", options: ["07:00", "19:00"] });
+    expect(await prisma.pendingAction.count()).toBe(0);
+  });
+});

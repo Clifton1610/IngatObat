@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatCard, ChatStreamEvent } from "@/lib/ai/cards";
 import { api } from "@/lib/client/api";
@@ -125,6 +126,7 @@ export default function AssistantPage() {
         <h1 className="text-2xl font-bold">Asisten</h1>
         <div className="flex items-center gap-2">
           {mode === "mock" && <span className="rounded-full bg-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700">Mode demo</span>}
+          <Link href="/bahasa" className="flex min-h-11 items-center px-2 text-sm font-semibold text-brand-700 underline-offset-2 hover:underline">Analisis bahasa</Link>
           {messages.length > 0 && (
             <button onClick={clearChat} className="min-h-11 px-2 text-sm font-semibold text-slate-600 hover:text-slate-900">Hapus riwayat</button>
           )}

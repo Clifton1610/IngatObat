@@ -139,6 +139,7 @@ async function runMock(
 ) {
   for (const step of await planMockTurn(userId, message, now)) {
     const outcome = step.tool ? await executeTool(userId, step.tool.name, step.tool.args, now) : undefined;
+    step.cards?.forEach(pushCard);
     outcome?.cards.forEach(pushCard);
     // Stream word by word so the UI behaves like a real model.
     const words = step.text(outcome).split(/(\s+)/);
@@ -155,6 +156,7 @@ function statusLabel(tool: string): string {
       get_today_schedule: "Memeriksa jadwal hari ini…",
       get_adherence_summary: "Menghitung kepatuhan…",
       get_patient_profile: "Membaca profil…",
+      interpret_schedule: "Memahami ungkapan waktu…",
       create_reminder: "Menyiapkan usulan pengingat…",
       log_dose: "Menyiapkan pencatatan dosis…",
     }[tool] ?? "Memproses…"

@@ -18,6 +18,7 @@ A mobile-first medication reminder web app for Indonesian users (UI in Bahasa In
 - [Data model](#data-model)
 - [REST API](#rest-api)
 - [Assistant tools](#assistant-tools)
+- [Indonesian language layer](#indonesian-language-layer)
 - [Key design decisions](#key-design-decisions)
 - [Security and clinical-safety checklist](#security--clinical-safety-checklist)
 - [Testing](#testing)
@@ -95,6 +96,7 @@ app/
   (app)/asisten                   Streaming chat assistant
   (app)/kepatuhan                 Adherence dashboard
   (app)/profil                    Patient profile + notification settings
+  (app)/bahasa                    "Analisis bahasa" demo of the language layer
   (print)/kepatuhan/cetak         Printable summary for clinicians
   api/...                         REST routes (see below)
 components/                       UI components (DoseCard, MedicationForm, chat cards…)
@@ -112,12 +114,20 @@ lib/
     openrouter.ts                 Streaming client with retries/fallback
     system-prompt.ts              Indonesian safety-enforcing system prompt
     mock.ts                       Scripted assistant for no-API-key mode
+  language/                       Indonesian language layer (rule-based, see docs/linguistic-design.md)
+    normalize.ts, lexicon.ts      Informal spelling → standard forms
+    time-expressions.ts           Indonesian time grammar, anchors, ambiguity
+    dosage.ts                     Prescription signa (Latin + Indonesian)
+    drug-names.ts                 Loanword spelling rules for drug names
+    negation.ts                   Negation scope, hypotheticals, intensity
   notify/push.ts, notify/whatsapp.ts
   worker-tick.ts                  One scheduler tick (generate → mark missed → notify)
 worker/index.ts                   Background worker process (node-cron)
 prisma/schema.prisma, seed.ts
 public/sw.js, manifest.webmanifest, icons/
 tests/                            Vitest unit + integration tests
+evaluation/                       Linguistic challenge set, v1 baseline, eval runner
+docs/                             linguistic-design.md, language-evaluation.md, screenshots
 ```
 
 ## Local setup
@@ -215,6 +225,7 @@ All routes except auth require a valid session; every resource is looked up by `
 | POST | `/api/chat` | Send a message; reply streams as NDJSON events (`text`, `card`, `status`, `done`, `error`) |
 | DELETE | `/api/chat` | Clear chat history (cancels open proposals) |
 | POST | `/api/chat/actions/:id` | `{decision:"confirm"\|"cancel"}` for a PendingAction |
+| POST | `/api/language/interpret` | `{text}` → normalisation, times, dosage, drug names, red-flag analysis (nothing stored) |
 
 ## Assistant tools
 
@@ -225,10 +236,42 @@ Defined once in Zod (`lib/ai/tools.ts`) and converted to JSON Schema for the mod
 | `get_today_schedule` | read | Today's doses with `doseId`, time (WIB), status |
 | `get_adherence_summary` | read | `days: 7 \| 30` → %, counts, streak, recent missed |
 | `get_patient_profile` | read | Profile + `missingFields`; shows a "profil belum lengkap" card when fields are empty |
-| `create_reminder` | **mutation (proposal)** | Validates with the same schema as the REST API, runs the rule-based allergy check, stores a PendingAction, renders a confirmation card |
+| `interpret_schedule` | read | Runs the Indonesian language layer on the user's wording (`setengah 9`, `abis magrib`, `3 dd 1 p.c.`) and returns times, dosage and clarification questions |
+| `create_reminder` | **mutation (proposal)** | Validates with the same schema as the REST API, runs the rule-based allergy check, re-parses the optional `sourceText` and warns on a time mismatch, stores a PendingAction, renders a confirmation card |
 | `log_dose` | **mutation (proposal)** | `taken` / `snoozed` (15/30) / `skipped` (reason). Pre-checks the dose rules, stores a PendingAction, renders a confirmation card |
 
 Tool results sent back to the model contain only what it needs (no name, email or other users' data).
+
+## Indonesian language layer
+
+People type the way Indonesians actually write: `udh minum`, `jam 8 mlm`,
+`setengah 9` (= **08:30**), `abis magrib`, `3 dd 1 tab p.c.`, `amoxicillin`
+vs `amoksisilin`, `gak sesak napas`. `lib/language/` handles these with
+deterministic rules grounded in Indonesian grammar and pharmacy
+conventions. No user data is collected. Full write-up:
+[docs/linguistic-design.md](docs/linguistic-design.md).
+
+| Module | What it does | Example |
+|---|---|---|
+| Normalisation | Informal spelling, negator variants, elongation, number words | `sy gk sesek nafas` → `saya tidak sesak napas` |
+| Time expressions | Period rules, `setengah`/`kurang`/`lewat`, prayer and meal anchors, ambiguity questions | `setengah 7 malam` → 18:30; `jam 7` → asks "07:00 atau 19:00?" |
+| Prescription shorthand | Latin and Indonesian signa, plus a glossary | `3 dd 1 tab p.c.` → 3× sehari, 1 tablet, sesudah makan → 07:00/12:00/19:00 |
+| Drug names | Loanword spelling rules, `-ic acid` → `asam -at`, typo tolerance | `diclofenac sodium` → natrium diklofenak |
+| Negation | Negation scope with clause boundaries for the emergency check | `tidak sesak tapi dada sakit` → alarm; `gak sesak napas` → no alarm |
+
+Where it is used: the demo and LLM chatbot (new read-only tool
+`interpret_schedule`; `create_reminder.sourceText` is re-parsed on the server
+and the confirmation card warns if the model's times disagree), the
+emergency and allergy checks, the **"Isi otomatis dari aturan pakai"** box on
+the medication form, and the **Analisis bahasa** page (`/bahasa`), which shows
+every step.
+
+**Evaluation.** There are 151 hand-written challenge cases, one per
+phenomenon (`npm run eval:language` → [docs/language-evaluation.md](docs/language-evaluation.md)):
+the baseline (v1) passes 26% and the language layer 95%, with 0 regressions
+and 8 known limitations kept visible. The cases were written by the same
+author as the rules, so this measures coverage of documented phenomena,
+**not** real-world accuracy.
 
 ## Key design decisions
 
@@ -278,7 +321,7 @@ Health data is *data pribadi yang bersifat spesifik* (specific personal data) un
 npm test
 ```
 
-60 tests (Vitest), including integration tests against a real SQLite database:
+226 tests (Vitest), including integration tests against a real SQLite database:
 
 - WIB conversion, including the UTC midnight boundary and month/year rollover
 - Schedule generation (date range, `scheduleEffectiveFrom`, archived medications)
@@ -289,6 +332,12 @@ npm test
 - PendingAction: nothing written before confirm, execute-once under concurrent confirms, other users and expired actions rejected
 - Allergy rule check and red-flag detection
 - OpenRouter client: streaming parse, retry with backoff, fallback, timeout
+- Language layer unit tests, plus every non-limitation case of the 151-case linguistic challenge set as a regression test
+- `create_reminder` source-text cross-check (an LLM reading `setengah 9` as 09:30 gets a warning)
+
+```bash
+npm run eval:language   # baseline vs language layer → docs/language-evaluation.md
+```
 
 ## Out of scope / future work
 

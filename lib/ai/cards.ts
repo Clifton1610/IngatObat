@@ -11,12 +11,17 @@ export type ChatCard =
       title: string;
       lines: [string, string][];
       warnings: SafetyWarning[];
+      /** How the user's own wording was understood (language layer). */
+      languageNotes?: string[];
+      /** Set when the proposed times disagree with the deterministic parse. */
+      languageMismatch?: string | null;
       expiresAt: string;
       /** Filled in when history is loaded; live cards start as "pending". */
       status?: PendingStatus;
       resultMessage?: string | null;
     }
   | { kind: "profile_missing"; fields: string[] }
+  | { kind: "clarify"; question: string; options: string[] }
   | { kind: "emergency"; variant: "medical" | "self_harm" }
   | { kind: "result"; ok: boolean; message: string };
 

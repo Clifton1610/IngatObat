@@ -7,11 +7,14 @@
  * API key, and tests.
  */
 import { executeTool, type ToolOutcome } from "./tools";
+import type { ChatCard } from "./cards";
 import { wibToday } from "../time";
+import { interpret, normalizeIndonesian, phoneticKey } from "../language";
 
 export interface MockStep {
   tool?: { name: string; args: Record<string, unknown> };
   text: (outcome?: ToolOutcome) => string;
+  cards?: ChatCard[];
 }
 
 type ScheduleResult = { doses: { doseId: string; medication: string; time: string; status: string; quantity: string }[] };
@@ -24,16 +27,9 @@ const STATUS: Record<string, string> = {
   missed: "terlewat",
 };
 
-/** Extract "HH:mm" times from text: "08:00", "8.30", "jam 8", "pukul 20". */
+/** Reminder times from free text, via the Indonesian language layer. */
 export function extractTimes(text: string): string[] {
-  const out = new Set<string>();
-  for (const m of text.matchAll(/\b([01]?\d|2[0-3])[:.]([0-5]\d)\b/g)) out.add(`${m[1].padStart(2, "0")}:${m[2]}`);
-  for (const m of text.matchAll(/\b(?:jam|pukul)\s+([01]?\d|2[0-3])(?![:.\d])/g)) out.add(`${m[1].padStart(2, "0")}:00`);
-  // "jam 8 dan 20" style lists
-  for (const m of text.matchAll(/\b(?:dan|,)\s*([01]?\d|2[0-3])(?![:.\d])\b/g)) {
-    if (/\b(?:jam|pukul)\b/.test(text)) out.add(`${m[1].padStart(2, "0")}:00`);
-  }
-  return Array.from(out).sort();
+  return interpret(text).schedule.times;
 }
 
 /** Extract a medication name + strength from "... minum Amlodipine 5 mg jam ...". */
@@ -42,8 +38,8 @@ export function extractMedication(text: string): { name?: string; strength?: str
   const nameMatch = text.match(/(?:minum|obat|pengingat(?:\s+obat)?)\s+([A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z][A-Za-z0-9-]*)?)/i);
   let name = nameMatch?.[1]?.trim();
   if (name) {
-    name = name.replace(/\s+(jam|pukul|setiap|tiap|sehari|dan|mg|ml)$/i, "").trim();
-    if (/^(jam|pukul|setiap|saya|obat)$/i.test(name)) name = undefined;
+    name = name.replace(/\s+(jam|pukul|setiap|tiap|sehari|dan|mg|ml|sesudah|sebelum|setelah|habis|pagi|siang|sore|malam|tablet|kapsul)$/i, "").trim();
+    if (/^(jam|pukul|setiap|tiap|saya|obat|sesudah|sebelum|setelah|habis)$/i.test(name)) name = undefined;
   }
   return {
     name: name ? name.charAt(0).toUpperCase() + name.slice(1) : undefined,
@@ -68,45 +64,74 @@ function confirmOrError(o: ToolOutcome | undefined, okText: string): string {
 
 /** Decide what to do with a message. Steps run in order; each may call one tool. */
 export async function planMockTurn(userId: string, message: string, now = new Date()): Promise<MockStep[]> {
-  const m = message.toLowerCase();
+  // Normalize informal Indonesian first: "udh minum", "abis magrib", "jam 8 mlm".
+  const m = normalizeIndonesian(message).text;
 
   // Create reminder
-  if (/(ingatkan|tambah(kan)?|buat(kan)?|pasang)\b/.test(m) && /(obat|minum|pengingat)/.test(m)) {
-    const times = extractTimes(m);
-    const { name, strength } = extractMedication(message);
+  if (/\b(ingatkan|ingetin|tambah(kan)?|buat(kan)?|pasang|jadwalkan)\b/.test(m) && /(obat|minum|pengingat|tablet|kapsul|\bdd\b|\dx\s*\d|kali sehari)/.test(m)) {
+    const r = interpret(message);
+    const nameGuess = extractMedication(m);
+    const name = r.drugs[0] ? capitalize(r.drugs[0].matched) : nameGuess.name;
+    const strength = nameGuess.strength;
+
+    if (!name && r.layTerms.length) return [{ text: () => r.layTerms[0].question }];
+    if (r.time.ambiguities.length) {
+      const a = r.time.ambiguities[0];
+      return [{
+        cards: r.time.ambiguities.map((x) => ({ kind: "clarify" as const, question: x.question, options: x.options })),
+        text: () => `Sebelum saya buatkan pengingat${name ? ` ${name}` : ""}, satu pertanyaan: ${a.question} Silakan kirim ulang dengan jam yang jelas.`,
+      }];
+    }
+    if (r.dosage.asNeeded) {
+      return [{ text: () => `"${r.dosage.glossary.find((g) => g.meaning.startsWith("bila perlu"))?.token ?? "bila perlu"}" berarti obat diminum hanya saat dibutuhkan, jadi tidak saya jadwalkan sebagai pengingat rutin. Ikuti petunjuk dokter untuk batas penggunaannya.` }];
+    }
+    const times = r.schedule.times;
     if (!name || times.length === 0) {
       return [{
         text: () =>
           "Baik, saya bantu buat pengingat. Mohon sebutkan nama obat, jumlah per minum, dan jam minumnya (WIB). " +
-          "Contoh: \"Ingatkan saya minum Amlodipine 5 mg 1 tablet jam 08:00\".",
+          "Contoh: \"Ingatkan saya minum Amlodipine 5 mg 1 tablet jam 7 pagi\" atau \"Ingatkan minum amoxicillin 3x1 sesudah makan\".",
       }];
     }
-    const qty = m.match(/(\d+(?:[.,]\d+)?)\s*(tablet|kapsul|tab|kaplet|sendok|ml)\b/);
+    const meal = r.dosage.mealRelation ? { before: "sebelum makan", after: "sesudah makan", with: "saat makan" }[r.dosage.mealRelation] : null;
+    const understood = r.time.times.length
+      ? r.time.times.map((t) => `"${t.source}" → ${t.time}${t.approximate ? " (perkiraan)" : ""}`).join(", ")
+      : r.dosage.plain
+        ? `"${r.dosage.plain}" → ${times.join(", ")} (jam yang disarankan)`
+        : "";
     return [{
       tool: {
         name: "create_reminder",
         args: {
           name,
           ...(strength ? { strength } : {}),
-          quantityPerDose: qty ? Number(qty[1].replace(",", ".")) : 1,
-          unit: qty ? (qty[2] === "tab" ? "tablet" : qty[2]) : "tablet",
+          quantityPerDose: r.dosage.quantity ?? 1,
+          unit: r.dosage.unit ?? "tablet",
           timesOfDay: times,
           startDate: wibToday(now),
-          ...(/sesudah makan|setelah makan/.test(m) ? { instructions: "sesudah makan" } : /sebelum makan/.test(m) ? { instructions: "sebelum makan" } : {}),
+          ...(meal ? { instructions: meal } : {}),
+          sourceText: message.slice(0, 300),
         },
       },
-      text: (o) => confirmOrError(o, `Saya siapkan pengingat ${name}${strength ? ` ${strength}` : ""} pukul ${times.join(", ")} WIB.`),
+      text: (o) =>
+        confirmOrError(o, `Saya siapkan pengingat ${name}${strength ? ` ${strength}` : ""} pukul ${times.join(", ")} WIB.`) +
+        (understood ? `\n\n_Saya memahami: ${understood}._` : ""),
     }];
   }
 
-  // Log dose (taken / snooze / skip)
-  const wantsTake = /(sudah|udah|telah)\s+(saya\s+)?minum/.test(m);
+  // Log dose (taken / snooze / skip). Works on normalized text: "udh minum" -> "sudah minum".
+  const wantsTake = /\b(sudah|telah)\s+(saya\s+)?minum\b/.test(m) && !/\b(belum|tidak)\s+minum\b/.test(m);
   const wantsSnooze = /\b(tunda|snooze|nanti)\b/.test(m);
   const wantsSkip = /\b(lewati|skip|lewatkan)\b/.test(m);
   if (wantsTake || wantsSnooze || wantsSkip) {
     const schedule = await executeTool(userId, "get_today_schedule", {}, now);
     const doses = (schedule.result as ScheduleResult).doses.filter((d) => d.status === "pending" || d.status === "snoozed");
-    const named = doses.find((d) => m.includes(d.medication.toLowerCase().split(" ")[0]));
+    // Match medication names across spellings ("amoxicillin" vs "Amoksisilin").
+    const mentioned = interpret(message).drugs.map((d) => phoneticKey(d.canonical));
+    const named = doses.find((d) => {
+      const key = phoneticKey(d.medication.split(" ")[0]);
+      return mentioned.includes(key) || m.includes(d.medication.toLowerCase().split(" ")[0]);
+    });
     const nowHHmm = `${String((now.getUTCHours() + 7) % 24).padStart(2, "0")}:${String(now.getUTCMinutes()).padStart(2, "0")}`;
     const target = named ?? doses.filter((d) => d.time <= nowHHmm).at(-1) ?? doses[0];
     if (!target) return [{ text: () => "Tidak ada dosis yang perlu dicatat saat ini. Semua dosis hari ini sudah tercatat." }];
@@ -163,8 +188,12 @@ export async function planMockTurn(userId: string, message: string, now = new Da
 
   return [{
     text: () =>
-      "Halo! Saya bisa membantu:\n• \"Jadwal obat hari ini apa?\"\n• \"Ingatkan saya minum Metformin 500 mg jam 07:00 dan 19:00\"\n" +
-      "• \"Saya sudah minum obat\"\n• \"Tunda 15 menit\"\n• \"Bagaimana kepatuhan saya 7 hari ini?\"\n\n" +
+      "Halo! Saya bisa membantu, juga dengan bahasa sehari-hari:\n• \"Jadwal obat hari ini apa?\"\n• \"Ingatkan minum Metformin 500 mg setengah 8 pagi dan abis magrib\"\n" +
+      "• \"Ingatkan minum amoxicillin 3 dd 1 tab p.c.\"\n• \"udh minum obat\"\n• \"Tunda 15 menit\"\n• \"Bagaimana kepatuhan saya 7 hari ini?\"\n\n" +
       "_(Mode demo: asisten berbasis aturan karena kunci API AI belum diatur.)_",
   }];
+}
+
+function capitalize(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }

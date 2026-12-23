@@ -19,6 +19,7 @@ import { getAdherenceSummary } from "../services/adherence";
 import { getDosesForDate, previewDoseAction } from "../services/doses";
 import { getProfile, PROFILE_FIELD_LABELS } from "../services/profile";
 import type { ChatCard } from "./cards";
+import { interpret } from "../language";
 
 export const PENDING_ACTION_TTL_MINUTES = 10;
 
@@ -30,6 +31,11 @@ export const toolArgSchemas = {
     .object({ days: z.union([z.literal(7), z.literal(30)]).describe("Rentang hari: 7 atau 30") })
     .strict(),
   get_patient_profile: z.object({}).strict(),
+  interpret_schedule: z
+    .object({
+      text: z.string().min(1).max(300).describe("Teks asli pengguna tentang jam minum atau aturan pakai, mis. 'setengah 9 pagi dan habis maghrib' atau '3 dd 1 tab p.c.'"),
+    })
+    .strict(),
   create_reminder: z
     .object({
       name: z.string().min(1).max(100).describe("Nama obat, mis. 'Amlodipine'"),
@@ -47,6 +53,11 @@ export const toolArgSchemas = {
       instructions: z.string().max(300).optional().describe("Aturan pakai, mis. 'sesudah makan'"),
       notes: z.string().max(300).optional(),
       stock: z.number().min(0).max(100000).optional().describe("Jumlah stok saat ini, opsional"),
+      sourceText: z
+        .string()
+        .max(300)
+        .optional()
+        .describe("Kalimat asli pengguna yang menyebut jam/aturan pakai. Server memeriksa ulang jam dari teks ini."),
     })
     .strict(),
   log_dose: z
@@ -73,6 +84,8 @@ export const MUTATION_TOOLS: ToolName[] = ["create_reminder", "log_dose"];
 const DESCRIPTIONS: Record<ToolName, string> = {
   get_today_schedule: "Ambil jadwal dosis hari ini (WIB) beserta status dan doseId. Read-only.",
   get_adherence_summary: "Ambil ringkasan kepatuhan (persentase, streak, dosis terlewat) 7 atau 30 hari. Read-only.",
+  interpret_schedule:
+    "Pahami ungkapan waktu dan aturan pakai berbahasa Indonesia secara deterministik (mis. 'setengah 9' = 08:30, 'habis maghrib', '3x1 sesudah makan', singkatan resep Latin 'p.c.', 'h.s.'). Gunakan SEBELUM create_reminder bila pengguna tidak menulis jam HH:mm yang jelas. Read-only.",
   get_patient_profile:
     "Ambil profil pasien (usia, jenis kelamin, berat, alergi, intoleransi, status hamil/menyusui) dan daftar field yang belum diisi. Read-only.",
   create_reminder:
@@ -127,6 +140,8 @@ export async function executeTool(userId: string, name: string, rawArgs: unknown
         return await adherenceSummary(userId, (parsed.args as { days: 7 | 30 }).days, now);
       case "get_patient_profile":
         return await patientProfile(userId);
+      case "interpret_schedule":
+        return interpretSchedule((parsed.args as { text: string }).text);
       case "create_reminder":
         return await proposeCreateReminder(userId, parsed.args as z.infer<typeof toolArgSchemas.create_reminder>, now);
       case "log_dose":
@@ -181,6 +196,34 @@ async function adherenceSummary(userId: string, days: 7 | 30, now: Date): Promis
   };
 }
 
+function interpretSchedule(text: string): ToolOutcome {
+  const r = interpret(text);
+  return {
+    result: {
+      normalized: r.normalized,
+      times: r.time.times.map((t) => ({ time: t.time, from: t.source, approximate: t.approximate, explanation: t.explanation })),
+      ambiguities: r.time.ambiguities.map((a) => ({ from: a.source, options: a.options, askUser: a.question })),
+      dosage: {
+        frequencyPerDay: r.dosage.frequencyPerDay,
+        quantity: r.dosage.quantity,
+        unit: r.dosage.unit,
+        mealRelation: r.dosage.mealRelation,
+        asNeeded: r.dosage.asNeeded,
+        plainIndonesian: r.dosage.plain,
+        abbreviations: r.dosage.glossary.map((g) => `${g.token} = ${g.meaning}`),
+      },
+      suggestedTimesOfDay: r.schedule.times,
+      scheduleSource: r.schedule.source,
+      instruction: r.schedule.needsClarification
+        ? "Ada waktu yang ambigu: tanyakan dulu kepada pengguna sebelum membuat pengingat."
+        : r.dosage.asNeeded
+          ? "Obat 'bila perlu' tidak dijadwalkan; jelaskan ke pengguna."
+          : "Gunakan suggestedTimesOfDay sebagai timesOfDay dan kirim teks asli sebagai sourceText.",
+    },
+    cards: r.time.ambiguities.map((a) => ({ kind: "clarify" as const, question: a.question, options: a.options })),
+  };
+}
+
 async function patientProfile(userId: string): Promise<ToolOutcome> {
   const p = await getProfile(userId);
   const missingLabels = p.missingFields.map((f) => PROFILE_FIELD_LABELS[f] ?? f);
@@ -205,7 +248,7 @@ async function createPendingAction(
   userId: string,
   tool: "create_reminder" | "log_dose",
   args: unknown,
-  card: { title: string; lines: [string, string][]; warnings: SafetyWarning[] },
+  card: { title: string; lines: [string, string][]; warnings: SafetyWarning[]; languageNotes?: string[]; languageMismatch?: string | null },
   now: Date,
 ) {
   const expiresAt = new Date(now.getTime() + PENDING_ACTION_TTL_MINUTES * 60_000);
@@ -219,6 +262,8 @@ async function createPendingAction(
     title: card.title,
     lines: card.lines,
     warnings: card.warnings,
+    languageNotes: card.languageNotes?.length ? card.languageNotes : undefined,
+    languageMismatch: card.languageMismatch ?? null,
     expiresAt: expiresAt.toISOString(),
     status: "pending",
   };
@@ -261,12 +306,32 @@ async function proposeCreateReminder(
   if (input.notes) lines.push(["Catatan", input.notes]);
   if (input.stock !== null) lines.push(["Stok", `${input.stock} ${input.unit}`]);
 
-  const { acknowledgeWarnings: _a, ...storedArgs } = input;
+  // Language cross-check: re-read the user's own words deterministically and
+  // compare with the times the assistant proposed (catches e.g. an LLM reading
+  // "setengah 9" as 09:30).
+  const languageNotes: string[] = [];
+  let languageMismatch: string | null = null;
+  if (args.sourceText) {
+    const r = interpret(args.sourceText);
+    for (const t of r.time.times) languageNotes.push(`"${t.source}" → ${t.time}${t.approximate ? " (perkiraan)" : ""}: ${t.explanation}`);
+    if (r.dosage.plain && r.dosage.glossary.length) languageNotes.push(`Aturan pakai: ${r.dosage.plain}`);
+    for (const g of r.dosage.glossary) if (g.origin) languageNotes.push(`${g.token} = ${g.meaning} (${g.origin})`);
+    if (r.schedule.times.length) {
+      const expected = [...r.schedule.times].sort().join(", ");
+      const proposed = input.timesOfDay.join(", ");
+      if (expected !== proposed) {
+        languageMismatch = `Teks Anda dibaca sebagai ${expected} WIB, tetapi usulan berisi ${proposed} WIB. Periksa jamnya sebelum konfirmasi.`;
+      }
+    }
+    for (const a of r.time.ambiguities) languageNotes.push(`Ambigu: ${a.question}`);
+  }
+
+  const { acknowledgeWarnings: _a, sourceText: _s, ...storedArgs } = { ...input, sourceText: args.sourceText };
   const { pending, confirmCard } = await createPendingAction(
     userId,
     "create_reminder",
     storedArgs,
-    { title: "Tambah pengingat obat", lines, warnings },
+    { title: "Tambah pengingat obat", lines, warnings, languageNotes, languageMismatch },
     now,
   );
 
@@ -276,6 +341,7 @@ async function proposeCreateReminder(
       pendingActionId: pending.id,
       message: "Kartu konfirmasi ditampilkan. Belum tersimpan sampai pengguna menekan Konfirmasi.",
       safetyWarnings: warnings.map((w) => w.message),
+      ...(languageMismatch ? { timeMismatchWarning: languageMismatch } : {}),
     },
     cards: [confirmCard],
   };

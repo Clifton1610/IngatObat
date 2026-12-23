@@ -6,6 +6,7 @@ import type { SafetyWarning } from "@/lib/safety";
 import { wibToday } from "@/lib/time";
 import { api } from "@/lib/client/api";
 import { Alert, Button, Field, inputClass } from "./ui";
+import { InstructionHelper } from "./InstructionHelper";
 import { IconAlert, IconPlus, IconX } from "./icons";
 
 interface FormState {
@@ -122,6 +123,18 @@ export function MedicationForm({ medication }: { medication?: MedicationView }) 
           <input id="unit" className={inputClass} value={f.unit} onChange={(e) => set("unit", e.target.value)} placeholder="tablet / ml" />
         </Field>
       </div>
+
+      <InstructionHelper
+        onFill={(fill) =>
+          setF((s) => ({
+            ...s,
+            ...(fill.timesOfDay ? { timesOfDay: fill.timesOfDay } : {}),
+            ...(fill.quantityPerDose ? { quantityPerDose: String(fill.quantityPerDose) } : {}),
+            ...(fill.unit ? { unit: fill.unit.replace(/\s*\(.*\)$/, "") } : {}),
+            ...(fill.instructions ? { instructions: fill.instructions } : {}),
+          }))
+        }
+      />
 
       <fieldset className="space-y-2">
         <legend className="text-sm font-semibold text-slate-800">Jam minum (WIB)</legend>

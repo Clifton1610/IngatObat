@@ -32,7 +32,7 @@ describe("tool argument validation", () => {
   it("exports JSON Schema tool definitions for every tool", () => {
     const defs = toolDefinitions();
     expect(defs.map((d) => d.function.name).sort()).toEqual(
-      ["create_reminder", "get_adherence_summary", "get_patient_profile", "get_today_schedule", "log_dose"].sort(),
+      ["create_reminder", "get_adherence_summary", "get_patient_profile", "get_today_schedule", "interpret_schedule", "log_dose"].sort(),
     );
     const create = defs.find((d) => d.function.name === "create_reminder")!;
     expect(create.function.parameters).toMatchObject({ type: "object", required: expect.arrayContaining(["name", "quantityPerDose", "timesOfDay"]) });

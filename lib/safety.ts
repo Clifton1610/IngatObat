@@ -10,6 +10,10 @@
  * result of these deterministic checks.
  */
 
+import { findDrugMentions, resolveDrugName } from "./language/drug-names";
+import { normalizeIndonesian } from "./language/normalize";
+import { intensityOf, scopeAt, type Intensity } from "./language/negation";
+
 /** Lowercase, strip accents, collapse whitespace. */
 export function normalize(s: string): string {
   return s
@@ -43,34 +47,30 @@ const ALLERGEN_ALIASES: Record<string, string> = {
   codeine: "opioid",
 };
 
-/** DEMO: medication keywords mapped to the allergen classes they belong to. */
+/**
+ * DEMO: allergen classes by canonical Indonesian generic name.
+ * Drug names are first resolved with lib/language/drug-names.ts, so English
+ * spellings ("amoxicillin"), Indonesian spellings ("amoksisilin") and small
+ * typos all reach the same entry.
+ */
 const DRUG_CLASSES: Record<string, string[]> = {
-  amoxicillin: ["penicillin"],
   amoksisilin: ["penicillin"],
-  amoxsan: ["penicillin"],
-  ampicillin: ["penicillin"],
   ampisilin: ["penicillin"],
-  penicillin: ["penicillin"],
-  cefadroxil: ["cephalosporin"],
   sefadroksil: ["cephalosporin"],
-  cefixime: ["cephalosporin"],
   sefiksim: ["cephalosporin"],
   ibuprofen: ["nsaid"],
   "asam mefenamat": ["nsaid"],
-  "mefenamic acid": ["nsaid"],
-  naproxen: ["nsaid"],
-  diclofenac: ["nsaid"],
+  "natrium diklofenak": ["nsaid"],
+  naproksen: ["nsaid"],
   aspirin: ["nsaid", "aspirin"],
   asetosal: ["nsaid", "aspirin"],
-  cotrimoxazole: ["sulfonamide"],
   kotrimoksazol: ["sulfonamide"],
-  sulfamethoxazole: ["sulfonamide"],
-  codeine: ["opioid"],
   kodein: ["opioid"],
   tramadol: ["opioid"],
-  laktosa: ["lactose"],
-  lactose: ["lactose"],
 };
+
+/** Medication text that mentions lactose directly. */
+const LACTOSE_WORDS = /\b(laktosa|lactose)\b/;
 
 export interface SafetyWarning {
   kind: "allergy" | "intolerance";
@@ -83,16 +83,21 @@ export interface SafetyWarning {
 
 function canonicalAllergen(entry: string): string {
   const n = normalize(entry);
-  return ALLERGEN_ALIASES[n] ?? n;
+  if (ALLERGEN_ALIASES[n]) return ALLERGEN_ALIASES[n];
+  // A specific drug named as the allergy ("alergi amoxicillin") -> canonical name.
+  return resolveDrugName(n)?.canonical ?? n;
 }
 
-/** Allergen classes implied by a medication's text (name, form, notes...). */
-function medicationClasses(text: string): Set<string> {
+/** Canonical drug names and allergen classes implied by a medication's text. */
+function medicationClasses(text: string): { classes: Set<string>; drugs: string[] } {
   const classes = new Set<string>();
-  for (const [keyword, cls] of Object.entries(DRUG_CLASSES)) {
-    if (new RegExp(`(^|\\s)${keyword}(\\s|$)`).test(text)) cls.forEach((c) => classes.add(c));
+  const { drugs } = findDrugMentions(text);
+  for (const d of drugs) {
+    classes.add(d.canonical);
+    (DRUG_CLASSES[d.canonical] ?? []).forEach((c) => classes.add(c));
   }
-  return classes;
+  if (LACTOSE_WORDS.test(text)) classes.add("lactose");
+  return { classes, drugs: drugs.map((d) => d.canonical) };
 }
 
 export interface MedicationText {
@@ -116,7 +121,7 @@ export function checkMedicationSafety(
 ): SafetyWarning[] {
   const medText = normalize([med.name, med.strength, med.form, med.instructions, med.notes].filter(Boolean).join(" "));
   const medName = normalize(med.name);
-  const classes = medicationClasses(medText);
+  const { classes } = medicationClasses(medText);
   const warnings: SafetyWarning[] = [];
 
   const scan = (entries: string[], kind: SafetyWarning["kind"]) => {
@@ -147,43 +152,90 @@ export function checkMedicationSafety(
 
 // ---------- Red flags ----------
 
-/** Emergency phrases (Indonesian + a few English). Checked before any LLM call. */
+/**
+ * Emergency phrases, matched on NORMALIZED text (lib/language/normalize.ts),
+ * so "gk bisa napas", "sesek", "semaput" and "dada sakit bgt" are covered.
+ */
 const RED_FLAG_PATTERNS: RegExp[] = [
-  /sesak\s*(napas|nafas)/,
-  /susah\s*(bernapas|bernafas|napas|nafas)/,
-  /sulit\s*(bernapas|bernafas)/,
-  /tidak\s*bisa\s*(bernapas|bernafas|napas|nafas)/,
-  /nyeri\s*dada/,
-  /sakit\s*dada/,
-  /dada\s*(saya\s*)?(terasa\s*)?(sakit|nyeri|sesak|tertekan)/,
-  /pingsan/,
-  /tidak\s*sadar(kan\s*diri)?/,
-  /kejang/,
-  /overdosis/,
-  /\boverdose\b/,
-  /kelebihan\s*dosis/,
-  /minum\s*(semua|banyak sekali)\s*obat/,
-  /reaksi\s*alergi\s*(berat|parah|hebat)/,
-  /anafilaksis/,
-  /bengkak\s*(di\s*)?(wajah|bibir|lidah|tenggorokan)/,
-  /(wajah|bibir|lidah|tenggorokan)\s*(saya\s*)?bengkak/,
-  /muntah\s*darah/,
-  /(bab|berak)\s*(berdarah|hitam)/,
-  /lumpuh|mati\s*rasa\s*(separuh|sebelah)/,
-  /bicara\s*pelo/,
-  /chest\s*pain|can'?t\s*breathe|unconscious|seizure/,
+  /sesak\s*napas/g,
+  /\bsesak\s+(?:banget|sekali|parah|hebat)\b/g,
+  /napas\s*(?:sesak|berat|tersengal)/g,
+  /(?:susah|sulit|tidak\s*bisa)\s*(?:bernapas|napas)/g,
+  /\bengap\b/g,
+  /nyeri\s*dada/g,
+  /sakit\s*dada/g,
+  /dada\s*(?:saya\s*)?(?:terasa\s*)?(?:sakit|nyeri|sesak|tertekan|nyesek|seperti\s*ditindih)/g,
+  /pingsan/g,
+  /tidak\s*sadar(?:kan\s*diri)?/g,
+  /kejang/g,
+  /overdosis|\boverdose\b|kelebihan\s*dosis/g,
+  /minum\s*(?:semua|banyak\s*sekali)\s*obat/g,
+  /salah\s*minum\s*obat/g,
+  /reaksi\s*alergi\s*(?:berat|parah|hebat)/g,
+  /anafilaksis/g,
+  /bengkak\s*(?:di\s*)?(?:wajah|muka|bibir|lidah|tenggorokan)/g,
+  /(?:wajah|muka|bibir|lidah|tenggorokan)\s*(?:saya\s*)?bengkak/g,
+  /muntah\s*darah/g,
+  /(?:bab|berak)\s*(?:berdarah|hitam)/g,
+  /lumpuh|mati\s*rasa\s*(?:separuh|sebelah)/g,
+  /bicara\s*pelo/g,
+  /chest\s*pain|can'?t\s*breathe|unconscious|seizure/g,
 ];
 
-const SELF_HARM_PATTERNS: RegExp[] = [/bunuh\s*diri/, /ingin\s*mati/, /mengakhiri\s*hidup/, /menyakiti\s*diri/];
+const SELF_HARM_PATTERNS: RegExp[] = [/bunuh\s*diri/g, /ingin\s*mati/g, /mengakhiri\s*hidup/g, /menyakiti\s*diri/g];
 
 export type RedFlagKind = "medical" | "self_harm";
 
+export interface RedFlagMatch {
+  phrase: string;
+  kind: RedFlagKind;
+  negated: boolean;
+  negationCue: string | null;
+  hypothetical: boolean;
+  intensity: Intensity;
+}
+
+export interface RedFlagAnalysis {
+  kind: RedFlagKind | null;
+  normalized: string;
+  matches: RedFlagMatch[];
+}
+
+/**
+ * Find emergency phrases and decide, per phrase, whether it is negated.
+ *
+ * Policy (conservative by design):
+ * - Negated medical phrases ("saya tidak sesak napas") do NOT trigger.
+ * - Hypotheticals ("kalau sesak napas harus apa?") DO trigger: a false alarm
+ *   costs less than a missed emergency.
+ * - Self-harm phrases always trigger supportive resources, even when negated.
+ */
+export function analyzeRedFlags(message: string): RedFlagAnalysis {
+  const normalized = normalizeIndonesian(message).text;
+  const matches: RedFlagMatch[] = [];
+  const scan = (patterns: RegExp[], kind: RedFlagKind) => {
+    for (const re of patterns) {
+      re.lastIndex = 0;
+      for (const m of normalized.matchAll(re)) {
+        const scope = scopeAt(normalized, m.index!);
+        const clauseEnd = normalized.slice(m.index!).search(/[,.;!?]|\b(?:tapi|tetapi|namun)\b/);
+        const clause = normalized.slice(Math.max(0, m.index! - 30), clauseEnd < 0 ? undefined : m.index! + clauseEnd);
+        matches.push({ phrase: m[0], kind, ...scope, intensity: intensityOf(clause) });
+      }
+    }
+  };
+  scan(SELF_HARM_PATTERNS, "self_harm");
+  scan(RED_FLAG_PATTERNS, "medical");
+
+  let kind: RedFlagKind | null = null;
+  if (matches.some((m) => m.kind === "self_harm")) kind = "self_harm";
+  else if (matches.some((m) => m.kind === "medical" && !m.negated)) kind = "medical";
+  return { kind, normalized, matches };
+}
+
 /** Deterministic red-flag detection; returns the kind of emergency or null. */
 export function detectRedFlag(message: string): RedFlagKind | null {
-  const n = message.toLowerCase().replace(/\s+/g, " ");
-  if (SELF_HARM_PATTERNS.some((re) => re.test(n))) return "self_harm";
-  if (RED_FLAG_PATTERNS.some((re) => re.test(n))) return "medical";
-  return null;
+  return analyzeRedFlags(message).kind;
 }
 
 export const SELF_HARM_RESPONSE =
