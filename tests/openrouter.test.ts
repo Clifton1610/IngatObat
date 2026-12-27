@@ -87,4 +87,41 @@ describe("OpenRouter client", () => {
     const fetchImpl = async () => new Response("down", { status: 500 });
     await expect(collect(streamChatCompletion(config, { messages: [], fetchImpl: fetchImpl as typeof fetch, sleepImpl: async () => {} }))).rejects.toThrow(/500/);
   });
+
+  it("a caller deadline stops retries and never moves on to the fallback model", async () => {
+    const calls: string[] = [];
+    const deadline = new AbortController();
+    const fetchImpl = async (_url: string, init: RequestInit) => {
+      calls.push(JSON.parse(String(init.body)).model);
+      deadline.abort(); // the turn budget runs out during the first attempt
+      return new Response("busy", { status: 503 });
+    };
+    await expect(
+      collect(streamChatCompletion(config, { messages: [], signal: deadline.signal, fetchImpl: fetchImpl as typeof fetch, sleepImpl: async () => {} })),
+    ).rejects.toThrow(/Dibatalkan/);
+    expect(calls).toEqual(["primary/model"]);
+  });
+
+  it("a caller deadline also aborts a reply that is already streaming", async () => {
+    const deadline = new AbortController();
+    const fetchImpl = async (_url: string, init: RequestInit) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "Halo" } }] })}\n\n`));
+          init.signal!.addEventListener("abort", () => controller.error(Object.assign(new Error("aborted"), { name: "AbortError" })));
+        },
+      });
+      return new Response(stream, { status: 200 });
+    };
+    const out: unknown[] = [];
+    await expect(
+      (async () => {
+        for await (const c of streamChatCompletion({ ...config, timeoutMs: 5000 }, { messages: [], signal: deadline.signal, fetchImpl: fetchImpl as typeof fetch })) {
+          out.push(c);
+          deadline.abort();
+        }
+      })(),
+    ).rejects.toThrow();
+    expect(out).toEqual([{ type: "text", text: "Halo" }]);
+  });
 });

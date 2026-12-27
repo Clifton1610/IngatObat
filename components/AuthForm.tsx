@@ -5,7 +5,7 @@ import { api } from "@/lib/client/api";
 import { Alert, Button, Field, inputClass } from "./ui";
 import { IconPill } from "./icons";
 
-export function AuthForm({ mode }: { mode: "login" | "register" }) {
+export function AuthForm({ mode, demo = false }: { mode: "login" | "register"; demo?: boolean }) {
   const [form, setForm] = useState({ name: "", email: "", password: "" });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<string | null>(null);
@@ -24,6 +24,18 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
       return;
     }
     setErrors(res.error.fields ?? {});
+    setMessage(res.error.message);
+    setBusy(false);
+  }
+
+  async function tryDemo() {
+    setBusy(true);
+    setMessage(null);
+    const res = await api("/api/auth/demo", { body: {} });
+    if (res.ok) {
+      window.location.href = "/hari-ini";
+      return;
+    }
     setMessage(res.error.message);
     setBusy(false);
   }
@@ -66,10 +78,15 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
           {isRegister ? "Masuk" : "Daftar"}
         </Link>
       </p>
-      {!isRegister && (
-        <p className="mt-4 rounded-xl bg-slate-100 p-3 text-center text-sm text-slate-600">
-          Akun demo: <strong>demo@ingatobat.test</strong> / <strong>demo12345</strong>
-        </p>
+      {!isRegister && demo && (
+        <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-center">
+          <Button type="button" variant="secondary" block onClick={tryDemo} disabled={busy}>
+            Coba akun demo
+          </Button>
+          <p className="mt-2 text-sm text-slate-600">
+            Akun bersama berisi contoh data. Data direset setiap hari; jangan masukkan data pribadi.
+          </p>
+        </div>
       )}
     </main>
   );

@@ -1,8 +1,10 @@
 // Prisma schema for IngatObat.
 //
-// Portability notes (SQLite locally, Postgres-ready):
-// - Status/enum-like fields are plain strings validated by Zod in lib/validation.ts
-//   (SQLite has limited enum support).
+// Database: PostgreSQL (locally via docker-compose.yml, in production Neon).
+// - DATABASE_URL: the connection the app uses (pooled in production).
+// - DATABASE_URL_UNPOOLED: a direct connection, used only by `prisma migrate`.
+//   Locally both can be the same URL.
+// - Status/enum-like fields are plain strings validated by Zod in lib/validation.ts.
 // - String lists (times, allergies) are stored as JSON-encoded strings and
 //   parsed through lib/lists.ts.
 // - All timestamps are UTC instants. Calendar dates (startDate/endDate) are
@@ -14,8 +16,9 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_UNPOOLED")
 }
 
 model User {
@@ -180,4 +183,14 @@ model PendingAction {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, status])
+}
+
+// Fixed-window rate-limit counters, shared by every server instance.
+// key = "<name>:<subject>:<window index>"; expired rows are removed by the cron tick.
+model RateLimit {
+  key       String   @id
+  count     Int      @default(0)
+  expiresAt DateTime
+
+  @@index([expiresAt])
 }

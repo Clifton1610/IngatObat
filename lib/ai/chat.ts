@@ -17,7 +17,8 @@ import { llmConfigFromEnv, streamChatCompletion, type ChatMessageParam } from ".
 import { contextMessage, SYSTEM_PROMPT } from "./system-prompt";
 import { executeTool, toolDefinitions } from "./tools";
 
-export const HISTORY_LIMIT = 20;
+export const TURN_BUDGET_MS = 50_000;
+const HISTORY_LIMIT = 20;
 const MAX_TOOL_ROUNDS = 4;
 
 type Emit = (e: ChatStreamEvent) => void;
@@ -78,6 +79,9 @@ export async function runChatTurn(userId: string, message: string, emit: Emit, n
     ...history.reverse().map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
   ];
   const tools = toolDefinitions();
+  // Whole-turn budget, below the 60 s serverless limit of /api/chat, so a slow
+  // model still ends with a saved message instead of a cut-off stream.
+  const deadline = AbortSignal.timeout(TURN_BUDGET_MS);
 
   try {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
@@ -86,6 +90,7 @@ export async function runChatTurn(userId: string, message: string, emit: Emit, n
       for await (const chunk of streamChatCompletion(config, {
         messages,
         tools,
+        signal: deadline,
         onRetry: (i) => console.warn(`[llm] retry model=${i.model} attempt=${i.attempt}: ${i.error}`),
       })) {
         if (chunk.type === "text") {

@@ -27,7 +27,6 @@ import {
 } from "../dose-rules";
 import { toWibDate, toWibTime, wibDayRange } from "../time";
 import type { Actor } from "../validation";
-import { withLock } from "../mutex";
 
 type Tx = Prisma.TransactionClient | typeof prisma;
 
@@ -66,18 +65,12 @@ export async function ensureDoseEventsForMeds(meds: Medication[], dates: string[
   });
   const have = new Set(existing.map((e) => `${e.medicationId}|${e.scheduledAt.getTime()}`));
 
-  let created = 0;
-  for (const row of wanted) {
-    if (have.has(`${row.medicationId}|${row.scheduledAt.getTime()}`)) continue;
-    try {
-      await prisma.doseEvent.create({ data: row });
-      created++;
-    } catch (e) {
-      // P2002 = unique violation: another request created it first. Fine.
-      if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002")) throw e;
-    }
-  }
-  return created;
+  const missing = wanted.filter((row) => !have.has(`${row.medicationId}|${row.scheduledAt.getTime()}`));
+  if (missing.length === 0) return 0;
+  // One round trip. skipDuplicates (ON CONFLICT DO NOTHING) makes concurrent
+  // generators safe: the unique (medicationId, scheduledAt) key wins.
+  const { count } = await prisma.doseEvent.createMany({ data: missing, skipDuplicates: true });
+  return count;
 }
 
 // ---------- Missed detection ----------
@@ -215,10 +208,17 @@ export function applyDoseAction(
   actor: Actor,
   now = new Date(),
 ): Promise<DoseActionResult> {
-  return withLock(`doses:${userId}`, () => applyDoseActionUnlocked(userId, doseId, action, actor, now));
+  return applyDoseActionTx(userId, doseId, action, actor, now);
 }
 
-async function applyDoseActionUnlocked(
+/**
+ * Concurrency: the medication row is locked (SELECT ... FOR UPDATE) for the
+ * whole transaction, so actions on doses of the same medication run one at a
+ * time across every server instance. Stock is then read fresh and can never
+ * be double-deducted or go below zero. The conditional updates below still
+ * make repeated requests for the same dose a no-op.
+ */
+async function applyDoseActionTx(
   userId: string,
   doseId: string,
   action: DoseAction,
@@ -226,6 +226,9 @@ async function applyDoseActionUnlocked(
   now: Date,
 ): Promise<DoseActionResult> {
   const result = await prisma.$transaction(async (tx) => {
+    const owned = await loadOwnedDose(tx, userId, doseId);
+    await tx.$queryRaw`SELECT id FROM "Medication" WHERE id = ${owned.medicationId} FOR UPDATE`;
+    // Re-read after taking the lock: another request may have just committed.
     const dose = await loadOwnedDose(tx, userId, doseId);
 
     // Lazily apply the missed rule before deciding.

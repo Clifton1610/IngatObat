@@ -1,12 +1,11 @@
 import { execSync } from "node:child_process";
-import { rmSync } from "node:fs";
-import path from "node:path";
+import { TEST_DATABASE_URL, assertTestDatabase } from "./test-db";
 
-/** Create a fresh SQLite test database (prisma/test.db) before the suite. */
+/** Bring the Postgres test database up to the current migrations before the suite. */
 export default function setup() {
-  for (const suffix of ["", "-journal"]) rmSync(path.join(__dirname, "..", "prisma", `test.db${suffix}`), { force: true });
-  execSync("npx prisma db push --skip-generate", {
-    env: { ...process.env, DATABASE_URL: "file:./test.db" },
-    stdio: "ignore",
+  assertTestDatabase(TEST_DATABASE_URL);
+  execSync("npx prisma migrate deploy", {
+    env: { ...process.env, DATABASE_URL: TEST_DATABASE_URL, DATABASE_URL_UNPOOLED: TEST_DATABASE_URL },
+    stdio: "pipe",
   });
 }

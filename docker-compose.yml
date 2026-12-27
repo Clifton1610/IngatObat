@@ -1,0 +1,16 @@
+# Local Postgres for development and tests:  npm run db:up
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ingat
+      POSTGRES_PASSWORD: ingat
+      POSTGRES_DB: ingatobat
+    ports:
+      - "5432:5432"
+    volumes:
+      - ingatobat-db:/var/lib/postgresql/data
+      # Creates the test database (ingatobat_test) on first start.
+      - ./scripts/create-test-db.sql:/docker-entrypoint-initdb.d/create-test-db.sql:ro
+volumes:
+  ingatobat-db:

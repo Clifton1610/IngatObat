@@ -38,12 +38,22 @@ export const GET = handler(async () => {
   return json({ messages, mode: llmConfigFromEnv() ? "llm" : "mock" });
 });
 
+const CHAT_DAILY_LIMIT = Math.max(1, Number(process.env.CHAT_DAILY_LIMIT) || 200);
+
+// LLM replies stream for a while; allow up to 60 s on serverless hosts.
+export const maxDuration = 60;
+
 /** Send a message; the reply streams back as newline-delimited JSON events. */
 export const POST = handler(async (req) => {
   const user = await requireUser();
-  const limit = rateLimit(`chat:${user.id}`, 20, 60_000);
+  const limit = await rateLimit(`chat:${user.id}`, 20, 60_000);
   if (!limit.ok) {
     throw new AppError(429, "rate_limited", `Terlalu banyak pesan. Coba lagi dalam ${limit.retryAfterSec} detik.`);
+  }
+  // Daily cap protects the LLM budget on a public deployment (e.g. the shared demo account).
+  const daily = await rateLimit(`chat-day:${user.id}`, CHAT_DAILY_LIMIT, 24 * 60 * 60_000);
+  if (!daily.ok) {
+    throw new AppError(429, "rate_limited", "Batas pesan harian tercapai. Coba lagi besok.");
   }
   const { message } = await parseBody(req, chatRequestSchema);
 

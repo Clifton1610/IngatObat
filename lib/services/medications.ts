@@ -101,7 +101,7 @@ export async function createMedication(
       quantityPerDose: input.quantityPerDose,
       unit: input.unit,
       stock: input.stock,
-      scheduleEffectiveFrom: now,
+      scheduleEffectiveFrom: startOfMinute(now),
     },
   });
   return { medication: toMedicationView(med), warnings };
@@ -154,7 +154,7 @@ export async function updateMedication(
     ...(input.quantityPerDose !== undefined ? { quantityPerDose: input.quantityPerDose } : {}),
     ...(input.unit !== undefined ? { unit: input.unit } : {}),
     ...(input.stock !== undefined ? { stock: input.stock } : {}),
-    ...(scheduleChanged ? { scheduleEffectiveFrom: now } : {}),
+    ...(scheduleChanged ? { scheduleEffectiveFrom: startOfMinute(now) } : {}),
   };
 
   const med = await prisma.$transaction(async (tx) => {
@@ -178,4 +178,13 @@ async function removeFutureUntouchedDoses(tx: Prisma.TransactionClient, medicati
   await tx.doseEvent.deleteMany({
     where: { medicationId, status: "pending", snoozeCount: 0, scheduledAt: { gt: now } },
   });
+}
+
+/**
+ * Schedules start at the beginning of the current minute, so a dose set for
+ * "now" (e.g. 08:00 saved at 08:00:30) is still created, while earlier
+ * minutes are not.
+ */
+function startOfMinute(d: Date): Date {
+  return new Date(Math.floor(d.getTime() / 60_000) * 60_000);
 }

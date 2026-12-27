@@ -1,6 +1,7 @@
 /** Web Push delivery (VAPID). Server-only. */
 import webpush from "web-push";
 import { prisma } from "../db";
+import { appUrl } from "../app-url";
 
 let configured: boolean | null = null;
 
@@ -11,7 +12,10 @@ export function pushConfigured(): boolean {
     configured = false;
     return false;
   }
-  webpush.setVapidDetails(VAPID_SUBJECT || "mailto:admin@example.com", VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+  // The subject must be a mailto: or https: URL. Default to the app's own
+  // https address (push services such as Apple's reject localhost/example).
+  const subject = VAPID_SUBJECT || (appUrl().startsWith("https://") ? appUrl() : "mailto:admin@example.com");
+  webpush.setVapidDetails(subject, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
   configured = true;
   return true;
 }

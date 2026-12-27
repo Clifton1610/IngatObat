@@ -57,7 +57,7 @@ export function llmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfi
     timeoutMs: Number(env.OPENROUTER_TIMEOUT_MS) || 30_000,
     maxRetries: Number.isFinite(Number(env.OPENROUTER_MAX_RETRIES)) ? Number(env.OPENROUTER_MAX_RETRIES) : 2,
     baseUrl: env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1",
-    appUrl: env.APP_URL,
+    appUrl: env.APP_URL || (env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${env.VERCEL_PROJECT_PRODUCTION_URL}` : undefined),
   };
 }
 
@@ -84,6 +84,8 @@ export async function* streamChatCompletion(config: LlmConfig, opts: StreamOptio
 
   for (const model of config.models) {
     for (let attempt = 0; attempt <= config.maxRetries; attempt++) {
+      // The caller's deadline/cancel ends everything: no more retries or fallback models.
+      if (opts.signal?.aborted) throw new LlmError("Dibatalkan", false);
       let started = false;
       try {
         const res = await fetchWithTimeout(doFetch, config, model, opts);
@@ -94,6 +96,7 @@ export async function* streamChatCompletion(config: LlmConfig, opts: StreamOptio
         return;
       } catch (err) {
         if (started) throw err; // never replay a half-streamed answer
+        if (opts.signal?.aborted) throw new LlmError("Dibatalkan", false);
         lastError = err;
         const retryable = err instanceof LlmError ? err.retryable : true;
         const msg = err instanceof Error ? err.message : String(err);
@@ -108,13 +111,13 @@ export async function* streamChatCompletion(config: LlmConfig, opts: StreamOptio
 
 async function fetchWithTimeout(doFetch: typeof fetch, config: LlmConfig, model: string, opts: StreamOptions): Promise<Response> {
   const controller = new AbortController();
+  // controller: connect timeout for this attempt (cleared once headers arrive).
+  // opts.signal: the caller's deadline, which also aborts the body while it streams.
   const timer = setTimeout(() => controller.abort(), config.timeoutMs);
-  const onAbort = () => controller.abort();
-  opts.signal?.addEventListener("abort", onAbort);
   try {
     const res = await doFetch(`${config.baseUrl}/chat/completions`, {
       method: "POST",
-      signal: controller.signal,
+      signal: opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal,
       headers: {
         Authorization: `Bearer ${config.apiKey}`,
         "Content-Type": "application/json",
@@ -144,7 +147,6 @@ async function fetchWithTimeout(doFetch: typeof fetch, config: LlmConfig, model:
     throw new LlmError(`Gagal terhubung (${model}): ${(err as Error).message}`, true);
   } finally {
     clearTimeout(timer);
-    opts.signal?.removeEventListener("abort", onAbort);
   }
 }
 

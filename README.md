@@ -2,6 +2,8 @@
 
 A mobile-first medication reminder web app for Indonesian users (UI in Bahasa Indonesia), built on a **hybrid architecture**: a deterministic database and scheduler own all medication data and reminders, and an AI assistant sits on top as a tool-calling helper that can only *propose* changes.
 
+**Deploying:** see [docs/DEPLOY.md](docs/DEPLOY.md) (Vercel + Neon Postgres + a free scheduler, all on free tiers).
+
 > Portfolio project. Not a medical device and not affiliated with any company. The assistant does not diagnose, and the allergy check uses a small demo rule set, not a clinical database.
 
 <p>
@@ -41,8 +43,8 @@ flowchart LR
     LLM["OpenRouter client<br/>retries, timeout, fallback"]
   end
 
-  Worker["Worker process<br/>node-cron, every minute"]
-  DB[("Database<br/>SQLite (dev) / Postgres")]
+  Worker["Scheduler tick, every minute<br/>/api/cron/tick (Vercel)<br/>or worker process (local)"]
+  DB[("PostgreSQL")]
   Push["Web Push service"]
   WA["WhatsApp webhook<br/>(stub)"]
   OR["OpenRouter API"]
@@ -105,7 +107,7 @@ lib/
   dose-rules.ts                   Pure rules: schedule, missed, snooze, undo, stock, adherence, streak
   safety.ts                       Rule-based allergy check + red-flag detection
   validation.ts                   Zod schemas for every input
-  auth.ts, api.ts, rate-limit.ts, mutex.ts
+  auth.ts, api.ts
   services/                       DB-backed domain services (doses, medications, adherence, profile)
   ai/
     tools.ts                      Tool schemas (Zod → JSON Schema) + executor
@@ -121,8 +123,11 @@ lib/
     drug-names.ts                 Loanword spelling rules for drug names
     negation.ts                   Negation scope, hypotheticals, intensity
   notify/push.ts, notify/whatsapp.ts
-  worker-tick.ts                  One scheduler tick (generate → mark missed → notify)
-worker/index.ts                   Background worker process (node-cron)
+  worker-tick.ts                  One scheduler tick (generate → mark missed → notify → housekeeping)
+  demo.ts                         Shared demo account, rebuilt daily
+  rate-limit.ts, cron-auth.ts     DB-backed rate limits; scheduler secret check
+app/api/cron/tick                 Scheduler endpoint (serverless replacement for the worker)
+worker/index.ts                   Background worker process for local use (node-cron)
 prisma/schema.prisma, seed.ts
 public/sw.js, manifest.webmanifest, icons/
 tests/                            Vitest unit + integration tests
@@ -132,7 +137,7 @@ docs/                             linguistic-design.md, language-evaluation.md, 
 
 ## Local setup
 
-Requirements: Node.js 20+ and npm.
+Requirements: Node.js 20.3+, npm, and PostgreSQL 14+ (the included `docker-compose.yml` starts one).
 
 ```bash
 npm install
@@ -143,20 +148,22 @@ cp .env.example .env
 ```
 
 ```bash
-npm run vapid
+npm run db:up
 ```
 
-Copy the two generated keys into `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` in `.env`. This is optional: without them everything works except push notifications.
+This starts Postgres in Docker with the credentials already in `.env.example`, plus the `ingatobat_test` database for the tests. Using your own Postgres instead? Put its URL in `DATABASE_URL` and `DATABASE_URL_UNPOOLED`, and create a second database whose name contains `test` for `TEST_DATABASE_URL`.
 
 ```bash
-npm run db:push
+npm run db:migrate
 ```
 
 ```bash
 npm run db:seed
 ```
 
-Then run the web app and the worker in two terminals:
+Optional, for push notifications: run `npm run vapid` and copy the two keys into `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` in `.env`. Without them everything else works.
+
+Then run the web app and the reminder worker in two terminals:
 
 ```bash
 npm run dev
@@ -166,24 +173,27 @@ npm run dev
 npm run worker
 ```
 
-Open http://localhost:3000 and log in with **demo@ingatobat.test / demo12345**. The seed creates three medications and four weeks of history.
+Open http://localhost:3000 and press **Coba akun demo** (or log in with demo@ingatobat.test / demo12345). The demo account has three medications and four weeks of history.
 
-**AI assistant.** With `OPENROUTER_API_KEY` empty, the assistant runs in **mock mode**: a rule-based script that calls the same tools and shows the same confirmation cards, so the whole flow can be demoed without a key. To use a real model, set `OPENROUTER_API_KEY` and pick two tool-capable models (`OPENROUTER_MODEL_PRIMARY`, `OPENROUTER_MODEL_FALLBACK`) from https://openrouter.ai/models.
+**AI assistant.** With `OPENROUTER_API_KEY` empty, the assistant runs in **demo mode**: a rule-based script that calls the same tools and shows the same confirmation cards, so the whole flow works without a key. To use a real model, set `OPENROUTER_API_KEY` and pick two tool-capable models (`OPENROUTER_MODEL_PRIMARY`, `OPENROUTER_MODEL_FALLBACK`) from https://openrouter.ai/models.
 
 **Push notifications** need a secure context: `localhost` works, and any other host needs HTTPS. On iPhone/iPad they only work after "Add to Home Screen" (iOS 16.4+); the app explains this in the UI.
 
-**Postgres.** Change `provider = "sqlite"` to `"postgresql"` in `prisma/schema.prisma`, set a `postgres://` `DATABASE_URL`, then use `npx prisma migrate dev` to create migrations. The schema avoids SQLite-only features (lists are JSON strings, enum-like fields are validated strings).
+**Changing the schema.** Edit `prisma/schema.prisma`, then run `npm run db:migrate:dev -- --name <change>` to create a migration. Deploys apply migrations automatically (`prisma migrate deploy` in `vercel-build`).
 
 ### Scripts
 
 | Script | What it does |
 | --- | --- |
 | `npm run dev` / `build` / `start` | Next.js app |
-| `npm run worker` | Reminder worker (generate doses, mark missed, send push) |
-| `npm test` | Vitest suite (creates `prisma/test.db`) |
+| `npm run worker` | Reminder worker for local use (on Vercel, `/api/cron/tick` does this) |
+| `npm test` | Vitest suite (uses the Postgres test database) |
 | `npm run lint` | TypeScript type check |
-| `npm run db:push` / `db:seed` / `db:reset` | Database setup |
+| `npm run db:up` | Start local Postgres (Docker) |
+| `npm run db:migrate` / `db:migrate:dev` | Apply migrations / create a new one |
+| `npm run db:seed` | (Re)create the demo account only; other users are never touched |
 | `npm run vapid` | Generate VAPID keys |
+| `npm run eval:language` | Language-layer evaluation report |
 
 ## Data model
 
@@ -278,10 +288,11 @@ author as the rules, so this measures coverage of documented phenomena,
 - **Hybrid, not chat-only.** The database is the system of record. The chat cannot write anything by itself; the UI and the worker work without it.
 - **WIB only.** `lib/time.ts` converts with a fixed +7h offset (Indonesia has no DST), so results never depend on the server's time zone.
 - **Dose rows, generated on demand.** Today's `DoseEvent`s are created when the Today view or worker runs; the unique constraint makes this idempotent. Creating or editing a medication sets `scheduleEffectiveFrom`, so no doses appear in the past, and existing history is never rewritten.
-- **Idempotent dose logging.** Each state change is a conditional update on the expected current status, in the same transaction as the stock change. A double tap (or tap + chat confirm) logs once and deducts stock once. On SQLite, dose mutations are additionally serialized per user in-process (`lib/mutex.ts`) because SQLite allows only one writer.
+- **Idempotent dose logging.** Each state change is a conditional update on the expected current status, in the same transaction as the stock change. A double tap (or tap + chat confirm) logs once and deducts stock once. The medication row is locked (`SELECT … FOR UPDATE`) for the whole transaction, so even simultaneous actions on different doses of one medication, arriving at different server instances, can never overdraw the stock.
 - **Rules:** missed 60 min after the later of `scheduledAt`/`snoozedUntil`; max 2 snoozes; undo "taken" within 5 minutes (restores the exact quantity deducted); low stock when stock < quantityPerDose × dosesPerDay × 3.
 - **Adherence** = taken / (taken + skipped + missed); pending and future doses are excluded. **Streak** = consecutive WIB days (ending today or yesterday) with every dose taken.
-- **Notifications** are claimed atomically (`notifiedAt`) before sending, so overlapping worker runs never double-send; a snoozed dose is re-notified at its snooze time. Expired subscriptions (404/410) are deleted. Android/desktop notifications include "Sudah diminum" and "Tunda 15 menit" action buttons.
+- **Serverless-ready.** Nothing depends on one long-running process: rate limits live in the database, the scheduler is an idempotent HTTP endpoint (`/api/cron/tick`, protected by `CRON_SECRET`), and dose rows are created with `ON CONFLICT DO NOTHING`.
+- **Notifications** are claimed atomically (`notifiedAt`) before sending, so overlapping scheduler runs never double-send; a snoozed dose is re-notified at its snooze time. Expired subscriptions (404/410) are deleted. Android/desktop notifications include "Sudah diminum" and "Tunda 15 menit" action buttons.
 - **LLM client:** 30s timeout (also between stream chunks), 2 retries with exponential backoff + jitter on 408/409/425/429/5xx/network errors, then fallback to the next model; non-retryable errors (e.g. 400, model can't use tools) skip straight to the fallback. Retries only happen before any output is streamed.
 
 ## Security & clinical-safety checklist
@@ -294,11 +305,13 @@ author as the rules, so this measures coverage of documented phenomena,
 - [x] Zod validation on every body, profile update and tool argument; unknown tool arguments rejected (`.strict()`)
 - [x] Assistant confirmations execute **server-stored** args only; the client sends just the PendingAction id. Ownership, 10-minute expiry and execute-once are enforced atomically
 - [x] JSON-only mutation endpoints (blocks simple cross-site form posts) on top of SameSite cookies
-- [x] Rate limits: chat 20/min per user, login 10 per 15 min per email, registration 10/hour per IP
+- [x] Rate limits, stored in the database (shared by all server instances): chat 20/min and 200/day per user, login 10 per 15 min per email and 30 per IP, registration 10/hour per IP, demo sign-in 20/hour per IP
+- [x] Scheduler endpoint requires `CRON_SECRET` (constant-time comparison) and refuses to run if it is unset
+- [x] Shared demo account is rebuilt daily and never touches other users; the login page warns not to enter personal data there
 - [x] Same error for unknown email and wrong password (no account enumeration)
 - [x] Chat rendering builds React elements (no `dangerouslySetInnerHTML`); CSV export neutralizes formula injection
 - [x] Security headers (nosniff, frame deny, referrer policy, permissions policy)
-- [ ] For production: Redis-backed rate limiting, HTTPS, CSP, Postgres with backups, encryption at rest, account deletion/export, and audit log retention policy
+- [ ] For real patients: CSP, database backups and encryption-at-rest review, account deletion/export, audit log retention policy, and a data processing review under UU PDP
 
 **Clinical safety**
 
@@ -321,12 +334,14 @@ Health data is *data pribadi yang bersifat spesifik* (specific personal data) un
 npm test
 ```
 
-226 tests (Vitest), including integration tests against a real SQLite database:
+239 tests (Vitest), including integration tests against a real PostgreSQL database:
 
 - WIB conversion, including the UTC midnight boundary and month/year rollover
 - Schedule generation (date range, `scheduleEffectiveFrom`, archived medications)
 - Missed-dose detection (with and without snooze), snooze limit, undo window
-- Idempotent logging: repeated and **concurrent** "take" requests deduct stock once
+- Idempotent logging: repeated and **concurrent** "take" requests deduct stock once; simultaneous takes of different doses never overdraw stock (fails every time without the row lock)
+- Database rate limiter under concurrency; scheduler secret check; daily demo rebuild that leaves other users untouched
+- AI chat deadline: stops retries/fallback and aborts a reply that is already streaming
 - Edits only affect future, untouched doses; notifications are claimed once per due time
 - Tool argument validation (invalid times, unknown keys, conditional fields, unknown tools)
 - PendingAction: nothing written before confirm, execute-once under concurrent confirms, other users and expired actions rejected

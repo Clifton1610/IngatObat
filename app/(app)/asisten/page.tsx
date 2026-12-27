@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { Spinner } from "@/components/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatCard, ChatStreamEvent } from "@/lib/ai/cards";
 import { api } from "@/lib/client/api";
@@ -29,6 +30,9 @@ export default function AssistantPage() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Sending waits for the history: otherwise the history response could
+  // overwrite a message sent while it was still loading.
+  const [loaded, setLoaded] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
 
   const loadHistory = useCallback(async () => {
@@ -36,7 +40,10 @@ export default function AssistantPage() {
     if (r.ok) {
       setMessages(r.data.messages);
       setMode(r.data.mode);
+    } else {
+      setError(r.error.message);
     }
+    setLoaded(true);
   }, []);
 
   useEffect(() => {
@@ -49,7 +56,7 @@ export default function AssistantPage() {
 
   async function send(text: string) {
     const message = text.trim();
-    if (!message || busy) return;
+    if (!message || busy || !loaded) return;
     setInput("");
     setError(null);
     setBusy(true);
@@ -134,7 +141,8 @@ export default function AssistantPage() {
       </div>
 
       <div className="flex-1 space-y-4 pb-4" aria-live="polite">
-        {messages.length === 0 && (
+        {!loaded && <Spinner label="Memuat percakapan…" />}
+        {loaded && messages.length === 0 && (
           <div className="rounded-2xl border border-slate-200 bg-white p-4">
             <p className="font-semibold">Halo! Saya bisa membantu mengatur pengingat dan mencatat dosis.</p>
             <p className="mt-1 text-sm text-slate-600">Setiap perubahan data akan ditampilkan sebagai kartu dan baru disimpan setelah Anda menekan Konfirmasi.</p>
@@ -194,7 +202,7 @@ export default function AssistantPage() {
           placeholder="Tulis pesan…"
           className="min-h-11 flex-1 resize-none rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-base focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-200"
         />
-        <button type="submit" disabled={busy || !input.trim()} aria-label="Kirim"
+        <button type="submit" disabled={busy || !loaded || !input.trim()} aria-label="Kirim"
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-brand-700 text-white disabled:bg-slate-300">
           <IconSend className="h-5 w-5" />
         </button>

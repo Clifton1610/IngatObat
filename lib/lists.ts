@@ -1,4 +1,4 @@
-/** Helpers for string lists stored as JSON strings (SQLite-friendly). */
+/** Helpers for string lists stored as JSON strings. */
 
 export function parseList(value: string | null | undefined): string[] {
   if (!value) return [];

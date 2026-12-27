@@ -1,6 +1,8 @@
 /**
- * Background reminder worker. Run alongside the web app:
- *   npm run worker
+ * Background reminder worker for local development or a VPS. Run alongside
+ * the web app:  npm run worker
+ * (On Vercel there is no long-running process: a scheduler calls
+ * /api/cron/tick instead. See docs/DEPLOY.md.)
  *
  * Reminders do not depend on an open browser tab or chat: this process
  * generates doses, marks missed ones, and sends Web Push every minute.
@@ -21,8 +23,8 @@ async function tick() {
   const started = Date.now();
   try {
     const r = await runTick(new Date());
-    if (r.generated || r.missed || r.notified) {
-      console.log(`[worker] generated=${r.generated} missed=${r.missed} notified=${r.notified} (${Date.now() - started}ms)`);
+    if (r.generated || r.missed || r.notified || r.housekeeping.length) {
+      console.log(`[worker] generated=${r.generated} missed=${r.missed} notified=${r.notified} ${r.housekeeping.join(", ")} (${Date.now() - started}ms)`);
     }
   } catch (err) {
     console.error("[worker] tick failed", err);

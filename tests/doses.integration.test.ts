@@ -51,6 +51,42 @@ describe("dose events (database)", () => {
     expect(med.stock).toBe(8);
   });
 
+  it("a medication created during its scheduled minute still gets that dose", async () => {
+    const user = await createUser();
+    const savedAt = new Date(at("08:00").getTime() + 30_000); // 08:00:30 WIB
+    const { medication } = await createMedication(
+      user.id,
+      { name: "X", strength: null, form: null, instructions: null, notes: null, timesOfDay: ["07:59", "08:00"], startDate: DAY, endDate: null, quantityPerDose: 1, unit: "tablet", stock: null },
+      savedAt,
+    );
+    await ensureDoseEvents(user.id, [DAY]);
+    const times = (await prisma.doseEvent.findMany({ where: { medicationId: medication.id } })).map((d) => d.scheduledAt.getTime());
+    expect(times).toEqual([at("08:00").getTime()]);
+  });
+
+  it("concurrent takes of DIFFERENT doses of one medication never overdraw stock", async () => {
+    // Six doses, stock covers only 1.5 of them (qpd 2, stock 3). All taken at the
+    // same moment, as from several server instances: exactly 3 may be deducted.
+    // (Without the medication row lock this fails every time.)
+    const user = await createUser();
+    const times = ["06:00", "08:00", "10:00", "12:00", "14:00", "16:00"];
+    const { medication } = await createMedication(
+      user.id,
+      { name: "X", strength: null, form: null, instructions: null, notes: null, timesOfDay: times, startDate: DAY, endDate: null, quantityPerDose: 2, unit: "tablet", stock: 3 },
+      at("00:00"),
+    );
+    await ensureDoseEvents(user.id, [DAY]);
+    const doses = await prisma.doseEvent.findMany({ where: { medicationId: medication.id }, orderBy: { scheduledAt: "asc" } });
+    const results = await Promise.allSettled(
+      doses.map((d, i) => applyDoseAction(user.id, d.id, { action: "take" }, "user", at(times[i].replace(":00", ":10")))),
+    );
+    expect(results.every((r) => r.status === "fulfilled")).toBe(true);
+    expect((await prisma.medication.findUniqueOrThrow({ where: { id: medication.id } })).stock).toBe(0);
+    const after = await prisma.doseEvent.findMany({ where: { medicationId: medication.id } });
+    expect(after.every((d) => d.status === "taken")).toBe(true);
+    expect(after.reduce((sum, d) => sum + (d.quantityDeducted ?? 0), 0)).toBe(3);
+  });
+
   it("stock never goes below zero, and undo restores exactly what was deducted", async () => {
     const { user, medication, dose } = await setup(1); // quantityPerDose = 2
     await applyDoseAction(user.id, dose.id, { action: "take" }, "user", at("08:05"));

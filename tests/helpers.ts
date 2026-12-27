@@ -1,6 +1,9 @@
 import { prisma } from "@/lib/db";
+import { assertTestDatabase } from "./test-db";
 
 export async function resetDb() {
+  assertTestDatabase(process.env.DATABASE_URL ?? "");
+  await prisma.rateLimit.deleteMany();
   await prisma.doseStatusLog.deleteMany();
   await prisma.doseEvent.deleteMany();
   await prisma.pendingAction.deleteMany();
