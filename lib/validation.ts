@@ -4,6 +4,7 @@
  * because they are shown to users.
  */
 import { z } from "zod";
+import { isAllowedPushEndpoint } from "./security/push-endpoint";
 import { DATE_RE, TIME_RE } from "./time";
 
 // Indonesian default messages for any check without a custom message.
@@ -104,7 +105,11 @@ export type ProfileUpdateInput = z.infer<typeof profileUpdateSchema>;
 // ---------- Push ----------
 
 export const pushSubscriptionSchema = z.object({
-  endpoint: z.string().url().max(1000),
+  endpoint: z
+    .string()
+    .url()
+    .max(1000)
+    .refine(isAllowedPushEndpoint, "Alamat layanan notifikasi tidak dikenal."),
   keys: z.object({ p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(100) }),
 });
 

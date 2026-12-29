@@ -10,6 +10,7 @@ import { executeTool, type ToolOutcome } from "./tools";
 import type { ChatCard } from "./cards";
 import { wibToday } from "../time";
 import { interpret, normalizeIndonesian, phoneticKey } from "../language";
+import { looksLikePrescription } from "../language/prescription";
 
 export interface MockStep {
   tool?: { name: string; args: Record<string, unknown> };
@@ -66,6 +67,24 @@ function confirmOrError(o: ToolOutcome | undefined, okText: string): string {
 export async function planMockTurn(userId: string, message: string, now = new Date()): Promise<MockStep[]> {
   // Normalize informal Indonesian first: "udh minum", "abis magrib", "jam 8 mlm".
   const m = normalizeIndonesian(message).text;
+
+  // A pasted prescription or list of several medicines: one batch proposal.
+  if (looksLikePrescription(message)) {
+    return [{
+      tool: { name: "import_prescription", args: { text: message } },
+      text: (o) => {
+        const r = o?.result as { status?: string; error?: string; scheduled?: { name: string }[]; notScheduled?: { name: string; reason: string }[]; safetyWarnings?: string[] } | undefined;
+        if (r?.error) return `Maaf, resep belum bisa diproses: ${r.error}`;
+        const skipped = r?.notScheduled?.length ? `\n\nTidak dijadwalkan:\n${r.notScheduled.map((n) => `• ${n.name}: ${n.reason}`).join("\n")}` : "";
+        if (r?.status === "nothing_to_schedule") {
+          return `Saya membaca resep Anda, tetapi belum ada obat yang bisa dijadwalkan.${skipped}\n\nTulis satu obat per baris dengan aturan pakainya, mis. "Amlodipin 5 mg 1x1 pagi".`;
+        }
+        const names = r?.scheduled?.map((s) => s.name).join(", ") ?? "";
+        const warn = r?.safetyWarnings?.length ? `\n\n⚠️ ${r.safetyWarnings.join("\n⚠️ ")}` : "";
+        return `Saya membaca resep Anda dan menyiapkan pengingat harian untuk ${r?.scheduled?.length ?? 0} obat: ${names}.${skipped}\n\nSilakan periksa kartu di bawah, lalu tekan **Konfirmasi** untuk menyimpan semuanya sekaligus. Jam bisa diubah nanti di halaman Obat.${warn}`;
+      },
+    }];
+  }
 
   // Create reminder
   if (/\b(ingatkan|ingetin|tambah(kan)?|buat(kan)?|pasang|jadwalkan)\b/.test(m) && /(obat|minum|pengingat|tablet|kapsul|\bdd\b|\dx\s*\d|kali sehari)/.test(m)) {
@@ -189,7 +208,7 @@ export async function planMockTurn(userId: string, message: string, now = new Da
   return [{
     text: () =>
       "Halo! Saya bisa membantu, juga dengan bahasa sehari-hari:\n• \"Jadwal obat hari ini apa?\"\n• \"Ingatkan minum Metformin 500 mg setengah 8 pagi dan abis magrib\"\n" +
-      "• \"Ingatkan minum amoxicillin 3 dd 1 tab p.c.\"\n• \"udh minum obat\"\n• \"Tunda 15 menit\"\n• \"Bagaimana kepatuhan saya 7 hari ini?\"\n\n" +
+      "• \"Ingatkan minum amoxicillin 3 dd 1 tab p.c.\"\n• Tempel resep dokter, mis. \"R/ Amoxicillin 500 mg No. XV S 3 dd 1 tab p.c.\"\n• \"udh minum obat\"\n• \"Tunda 15 menit\"\n• \"Bagaimana kepatuhan saya 7 hari ini?\"\n\n" +
       "_(Mode demo: asisten berbasis aturan karena kunci API AI belum diatur.)_",
   }];
 }

@@ -1,13 +1,15 @@
 /** Structured cards rendered under assistant messages in the chat UI. */
 import type { SafetyWarning } from "../safety";
 
+export type PendingTool = "create_reminder" | "create_reminders_batch" | "log_dose";
+
 export type PendingStatus = "pending" | "executing" | "executed" | "cancelled" | "failed" | "expired";
 
 export type ChatCard =
   | {
       kind: "confirm";
       pendingActionId: string;
-      tool: "create_reminder" | "log_dose";
+      tool: PendingTool;
       title: string;
       lines: [string, string][];
       warnings: SafetyWarning[];

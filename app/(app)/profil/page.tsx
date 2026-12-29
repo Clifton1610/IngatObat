@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { ProfileView } from "@/lib/services/profile";
 import { api } from "@/lib/client/api";
@@ -165,6 +166,23 @@ export default function ProfilePage() {
           Data kesehatan Anda disimpan untuk fitur pengingat ini saja. Asisten AI hanya menerima data yang dibutuhkan untuk
           menjawab pertanyaan Anda.
         </p>
+        <Card>
+          <h2 className="text-lg font-bold">Lainnya</h2>
+          <ul className="mt-1 divide-y divide-slate-100">
+            {[
+              ["/simulator", "Simulator alarm (WIB)", "Coba jadwal pengingat dengan jam dipercepat"],
+              ["/asisten/cara-kerja", "Cara kerja asisten", "Prompt sistem, contoh masukan dan keluaran"],
+              ["/bahasa", "Analisis bahasa", "Cara aplikasi memahami bahasa sehari-hari"],
+            ].map(([href, title, hint]) => (
+              <li key={href}>
+                <Link href={href} className="flex min-h-14 flex-col justify-center py-2 hover:text-brand-800">
+                  <span className="font-semibold">{title}</span>
+                  <span className="text-sm text-slate-600">{hint}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Card>
         <Button variant="secondary" block onClick={logout}>Keluar</Button>
       </section>
     </>

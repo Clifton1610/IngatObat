@@ -20,6 +20,9 @@ import { getDosesForDate, previewDoseAction } from "../services/doses";
 import { getProfile, PROFILE_FIELD_LABELS } from "../services/profile";
 import type { ChatCard } from "./cards";
 import { interpret } from "../language";
+import { parsePrescription } from "../language/prescription";
+import { addDays } from "../time";
+import type { PendingTool } from "./cards";
 
 export const PENDING_ACTION_TTL_MINUTES = 10;
 
@@ -60,6 +63,15 @@ export const toolArgSchemas = {
         .describe("Kalimat asli pengguna yang menyebut jam/aturan pakai. Server memeriksa ulang jam dari teks ini."),
     })
     .strict(),
+  import_prescription: z
+    .object({
+      text: z
+        .string()
+        .min(1)
+        .max(2000)
+        .describe("Teks resep/daftar obat PERSIS seperti yang ditulis pengguna (semua baris, termasuk R/ dan S ...). Jangan diringkas atau diubah."),
+    })
+    .strict(),
   log_dose: z
     .object({
       doseId: z.string().min(1).max(64).describe("doseId dari get_today_schedule"),
@@ -79,7 +91,7 @@ export const toolArgSchemas = {
 } as const;
 
 export type ToolName = keyof typeof toolArgSchemas;
-export const MUTATION_TOOLS: ToolName[] = ["create_reminder", "log_dose"];
+export const MUTATION_TOOLS: ToolName[] = ["create_reminder", "import_prescription", "log_dose"];
 
 const DESCRIPTIONS: Record<ToolName, string> = {
   get_today_schedule: "Ambil jadwal dosis hari ini (WIB) beserta status dan doseId. Read-only.",
@@ -90,6 +102,8 @@ const DESCRIPTIONS: Record<ToolName, string> = {
     "Ambil profil pasien (usia, jenis kelamin, berat, alergi, intoleransi, status hamil/menyusui) dan daftar field yang belum diisi. Read-only.",
   create_reminder:
     "USULKAN pengingat obat baru. Tidak langsung tersimpan: pengguna harus menekan Konfirmasi pada kartu yang muncul.",
+  import_prescription:
+    "USULKAN pengingat harian untuk SEMUA obat dalam resep dokter atau daftar obat yang ditempel pengguna (mis. 'R/ Amoxicillin 500 mg No. XV / S 3 dd 1 tab p.c.'). Server membaca resep secara deterministik (nama, kekuatan, aturan pakai, jumlah, lama pemakaian) dan menampilkan satu kartu konfirmasi. Obat 'bila perlu' tidak dijadwalkan. Tidak langsung tersimpan.",
   log_dose:
     "USULKAN pencatatan dosis (diminum/ditunda/dilewati). Tidak langsung tersimpan: pengguna harus menekan Konfirmasi.",
 };
@@ -144,6 +158,8 @@ export async function executeTool(userId: string, name: string, rawArgs: unknown
         return interpretSchedule((parsed.args as { text: string }).text);
       case "create_reminder":
         return await proposeCreateReminder(userId, parsed.args as z.infer<typeof toolArgSchemas.create_reminder>, now);
+      case "import_prescription":
+        return await proposeImportPrescription(userId, (parsed.args as { text: string }).text, now);
       case "log_dose":
         return await proposeLogDose(userId, parsed.args as z.infer<typeof toolArgSchemas.log_dose>, now);
     }
@@ -246,7 +262,7 @@ async function patientProfile(userId: string): Promise<ToolOutcome> {
 
 async function createPendingAction(
   userId: string,
-  tool: "create_reminder" | "log_dose",
+  tool: PendingTool,
   args: unknown,
   card: { title: string; lines: [string, string][]; warnings: SafetyWarning[]; languageNotes?: string[]; languageMismatch?: string | null },
   now: Date,
@@ -344,6 +360,84 @@ async function proposeCreateReminder(
       ...(languageMismatch ? { timeMismatchWarning: languageMismatch } : {}),
     },
     cards: [confirmCard],
+  };
+}
+
+/** Prescription -> one confirmation card that creates every daily reminder at once. */
+async function proposeImportPrescription(userId: string, text: string, now: Date): Promise<ToolOutcome> {
+  const reading = parsePrescription(text);
+  const today = wibToday(now);
+  const profile = await getProfile(userId);
+
+  const ready: z.infer<typeof medicationCreateSchema>[] = [];
+  const lines: [string, string][] = [];
+  const notes: string[] = [];
+  const warnings: SafetyWarning[] = [];
+  const notScheduled: { name: string; reason: string }[] = [];
+
+  for (const item of reading.items) {
+    const label = [item.name ?? "(nama tidak terbaca)", item.strength].filter(Boolean).join(" ");
+    if (item.status !== "ready") {
+      notScheduled.push({ name: label, reason: item.problems[0] ?? "Belum lengkap" });
+      continue;
+    }
+    const parsed = medicationCreateSchema.safeParse({
+      name: item.name,
+      strength: item.strength,
+      quantityPerDose: item.quantityPerDose,
+      unit: item.unit,
+      timesOfDay: item.times,
+      startDate: today,
+      endDate: item.durationDays ? addDays(today, item.durationDays - 1) : null,
+      instructions: item.instructions,
+      notes: "Dari resep (dibaca otomatis)",
+      stock: item.dispensed,
+    });
+    if (!parsed.success) {
+      notScheduled.push({ name: label, reason: parsed.error.issues[0]?.message ?? "Data tidak valid" });
+      continue;
+    }
+    ready.push(parsed.data);
+    for (const w of checkMedicationSafety(parsed.data, profile)) warnings.push({ ...w, message: `${item.name}: ${w.message}` });
+    const end = parsed.data.endDate ? ` · s.d. ${formatWibLongDate(parsed.data.endDate)}` : "";
+    lines.push([`${ready.length}. ${label}`, `${parsed.data.quantityPerDose} ${parsed.data.unit} · ${parsed.data.timesOfDay.join(", ")} WIB${end}`]);
+    for (const g of item.glossary) notes.push(`${item.name}: ${g.token} = ${g.meaning}${g.origin ? ` (${g.origin})` : ""}`);
+    for (const p of item.problems) notes.push(`${item.name}: ${p}`);
+  }
+  for (const n of notScheduled) lines.push(["Tidak dijadwalkan", `${n.name}: ${n.reason}`]);
+
+  const questions = reading.items.flatMap((i) => i.questions);
+  if (ready.length === 0) {
+    return {
+      result: {
+        status: "nothing_to_schedule",
+        itemsFound: reading.items.length,
+        notScheduled,
+        instruction: reading.items.length
+          ? "Tidak ada obat yang bisa dijadwalkan. Sampaikan alasannya dan tanyakan informasi yang kurang."
+          : "Teks ini tidak terbaca sebagai resep. Minta pengguna menulis satu obat per baris, mis. 'Amlodipin 5 mg 1x1 pagi'.",
+      },
+      cards: questions.map((q) => ({ kind: "clarify" as const, question: q.question, options: q.options })),
+    };
+  }
+
+  const { pending, confirmCard } = await createPendingAction(
+    userId,
+    "create_reminders_batch",
+    { items: ready },
+    { title: `Pengingat harian dari resep (${ready.length} obat)`, lines, warnings, languageNotes: notes },
+    now,
+  );
+  return {
+    result: {
+      status: "awaiting_user_confirmation",
+      pendingActionId: pending.id,
+      message: "Kartu konfirmasi ditampilkan. Belum tersimpan sampai pengguna menekan Konfirmasi.",
+      scheduled: ready.map((r) => ({ name: r.name, strength: r.strength, timesOfDay: r.timesOfDay, endDate: r.endDate })),
+      notScheduled,
+      safetyWarnings: warnings.map((w) => w.message),
+    },
+    cards: [confirmCard, ...questions.map((q) => ({ kind: "clarify" as const, question: q.question, options: q.options }))],
   };
 }
 

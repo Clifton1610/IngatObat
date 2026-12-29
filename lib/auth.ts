@@ -15,6 +15,10 @@ const SESSION_DAYS = 30;
 export const hashPassword = (password: string) => bcrypt.hash(password, 12);
 export const verifyPassword = (password: string, hash: string) => bcrypt.compare(password, hash);
 
+let dummy: Promise<string> | null = null;
+/** A real bcrypt hash (cost 12) to compare against when the email is unknown. */
+export const dummyHash = () => (dummy ??= bcrypt.hash(randomBytes(16).toString("hex"), 12));
+
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
 export async function createSession(userId: string): Promise<void> {

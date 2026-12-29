@@ -6,6 +6,7 @@ import { formatWibLongDate } from "@/lib/time";
 import { api } from "@/lib/client/api";
 import { DoseCard } from "@/components/DoseCard";
 import { NotificationSetup } from "@/components/NotificationSetup";
+import { DueAlarm } from "@/components/DueAlarm";
 import { Alert, Button, Card, PageHeader, Spinner } from "@/components/ui";
 import { IconAlert, IconPlus } from "@/components/icons";
 
@@ -71,6 +72,7 @@ export default function TodayPage() {
 
       <div className="mb-4 space-y-3">
         <NotificationSetup compact />
+        <DueAlarm doses={data.doses} onChange={(m) => { if (m) setToast(m); load(); }} />
         {data.lowStock.map((m) => (
           <Alert key={m.id} tone="warning" icon={<IconAlert className="h-5 w-5" />} title={`Stok ${m.name} hampir habis`}>
             Sisa {m.stock} {m.unit}

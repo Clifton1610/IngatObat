@@ -16,9 +16,12 @@ interface Msg {
   streaming?: boolean;
 }
 
+const SAMPLE_PRESCRIPTION = "R/ Amoxicillin 500 mg No. XV\nS 3 dd 1 tab p.c. selama 5 hari\nR/ Paracetamol 500 mg No. X\nS 3 dd 1 tab p.r.n.\nR/ Cetirizine 10 mg No. V\nS 1 dd 1 tab h.s.";
+
 const SUGGESTIONS = [
   "Jadwal obat hari ini apa?",
   "Ingatkan saya minum Metformin 500 mg jam 07:00 dan 19:00",
+  SAMPLE_PRESCRIPTION,
   "Saya sudah minum obat",
   "Bagaimana kepatuhan saya 7 hari ini?",
 ];
@@ -133,7 +136,8 @@ export default function AssistantPage() {
         <h1 className="text-2xl font-bold">Asisten</h1>
         <div className="flex items-center gap-2">
           {mode === "mock" && <span className="rounded-full bg-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700">Mode demo</span>}
-          <Link href="/bahasa" className="flex min-h-11 items-center px-2 text-sm font-semibold text-brand-700 underline-offset-2 hover:underline">Analisis bahasa</Link>
+          <Link href="/asisten/cara-kerja" className="flex min-h-11 items-center px-1 text-sm font-semibold text-brand-700 underline-offset-2 hover:underline">Cara kerja</Link>
+          <Link href="/bahasa" className="flex min-h-11 items-center px-1 text-sm font-semibold text-brand-700 underline-offset-2 hover:underline">Bahasa</Link>
           {messages.length > 0 && (
             <button onClick={clearChat} className="min-h-11 px-2 text-sm font-semibold text-slate-600 hover:text-slate-900">Hapus riwayat</button>
           )}
@@ -149,8 +153,8 @@ export default function AssistantPage() {
             <div className="mt-3 flex flex-col gap-2">
               {SUGGESTIONS.map((s) => (
                 <button key={s} onClick={() => send(s)}
-                  className="min-h-11 rounded-xl border border-slate-200 px-3 py-2 text-left text-sm font-medium hover:border-brand-500 hover:bg-brand-50">
-                  {s}
+                  className="min-h-11 whitespace-pre-line rounded-xl border border-slate-200 px-3 py-2 text-left text-sm font-medium hover:border-brand-500 hover:bg-brand-50">
+                  {s === SAMPLE_PRESCRIPTION ? `Contoh resep dokter:\n${s}` : s}
                 </button>
               ))}
             </div>
@@ -189,7 +193,7 @@ export default function AssistantPage() {
         <label htmlFor="chat-input" className="sr-only">Tulis pesan</label>
         <textarea
           id="chat-input"
-          rows={1}
+          rows={Math.min(6, Math.max(1, input.split("\n").length))}
           value={input}
           maxLength={2000}
           onChange={(e) => setInput(e.target.value)}
@@ -199,7 +203,7 @@ export default function AssistantPage() {
               send(input);
             }
           }}
-          placeholder="Tulis pesan…"
+          placeholder="Tulis pesan atau tempel resep…"
           className="min-h-11 flex-1 resize-none rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-base focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-200"
         />
         <button type="submit" disabled={busy || !loaded || !input.trim()} aria-label="Kirim"

@@ -18,8 +18,7 @@ import { contextMessage, SYSTEM_PROMPT } from "./system-prompt";
 import { executeTool, toolDefinitions } from "./tools";
 
 export const TURN_BUDGET_MS = 50_000;
-const HISTORY_LIMIT = 20;
-const MAX_TOOL_ROUNDS = 4;
+import { HISTORY_LIMIT, MAX_TOOL_ROUNDS } from "./prompt-catalog";
 
 type Emit = (e: ChatStreamEvent) => void;
 
@@ -163,6 +162,7 @@ function statusLabel(tool: string): string {
       get_patient_profile: "Membaca profil…",
       interpret_schedule: "Memahami ungkapan waktu…",
       create_reminder: "Menyiapkan usulan pengingat…",
+      import_prescription: "Membaca resep…",
       log_dose: "Menyiapkan pencatatan dosis…",
     }[tool] ?? "Memproses…"
   );

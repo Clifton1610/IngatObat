@@ -243,3 +243,21 @@ A held-out test set written by someone who did not write the rules (for
 example a pharmacist and Indonesian speakers paraphrasing real label
 instructions), with inter-annotator agreement on the expected answers.
 That was out of scope here because it requires collecting data from people.
+
+## Whole prescriptions (`lib/language/prescription.ts`)
+
+A doctor's prescription is its own written genre in Indonesia, with fixed
+parts the reader relies on:
+
+| Part | Example | How it is read |
+|---|---|---|
+| Superscription `R/` (*recipe*, "take") | `R/ Amoxicillin 500 mg No. XV` | Starts a new item, even mid-line |
+| Inscription: drug + strength | `Amoxicillin 500 mg` | Drug-name matcher (loanword spelling rules); strength `mg/mcg/g/iu/%` |
+| Subscription: amount, *numero* in Roman numerals | `No. XV` = 15 | Roman-numeral reader; becomes the starting stock, but only for countable units (`No. I` of a syrup is one bottle, not 1 ml) |
+| Signa `S` (*signa*, "label it") | `S 3 dd 1 tab p.c.` | The signa reader; the signa line wins over the R/ line, so a bottle size such as `syr 60 ml` is never read as the dose |
+| Course length | `selama 5 hari`, `seminggu` | End date; `2 hari sekali` ("every other day") is not a duration |
+| Sheet header / footer | `dr. …`, `SIP …`, `Pro: Ibu Sari` | Recognized and skipped |
+
+Plain lists ("Amlodipin 5 mg 1x1 pagi" per line, or items separated by `;`)
+go through the same steps. Items marked *p.r.n.* / *bila perlu* are reported
+but never scheduled. Tests: `tests/prescription.test.ts`.

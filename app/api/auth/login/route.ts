@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { createSession, verifyPassword } from "@/lib/auth";
+import { createSession, dummyHash, verifyPassword } from "@/lib/auth";
 import { handler, json, parseBody } from "@/lib/api";
 import { AppError } from "@/lib/errors";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
@@ -17,8 +17,10 @@ export const POST = handler(async (req) => {
     throw new AppError(429, "rate_limited", "Terlalu banyak percobaan masuk. Coba lagi dalam 15 menit.");
   }
   const user = await prisma.user.findUnique({ where: { email: input.email } });
-  // Same message for unknown email and wrong password (no account enumeration).
-  if (!user || !(await verifyPassword(input.password, user.passwordHash))) {
+  // Same message AND the same bcrypt work for unknown email and wrong
+  // password, so neither the reply nor its timing reveals which emails exist.
+  const valid = await verifyPassword(input.password, user?.passwordHash ?? (await dummyHash()));
+  if (!user || !valid) {
     throw new AppError(401, "invalid_credentials", "Email atau kata sandi salah.");
   }
   await createSession(user.id);

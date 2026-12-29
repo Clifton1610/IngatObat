@@ -1,6 +1,7 @@
 /** Web Push delivery (VAPID). Server-only. */
 import webpush from "web-push";
 import { prisma } from "../db";
+import { isAllowedPushEndpoint } from "../security/push-endpoint";
 import { appUrl } from "../app-url";
 
 let configured: boolean | null = null;
@@ -39,6 +40,13 @@ export async function sendPushToUser(userId: string, payload: PushPayload): Prom
   let removed = 0;
   await Promise.all(
     subs.map(async (s) => {
+      // Defense in depth: never send to an endpoint outside the push services,
+      // even if one reached the database before validation existed.
+      if (!isAllowedPushEndpoint(s.endpoint)) {
+        await prisma.pushSubscription.delete({ where: { id: s.id } }).catch(() => {});
+        removed++;
+        return;
+      }
       try {
         await webpush.sendNotification(
           { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },

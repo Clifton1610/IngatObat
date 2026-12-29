@@ -3,6 +3,8 @@
 A mobile-first medication reminder web app for Indonesian users (UI in Bahasa Indonesia), built on a **hybrid architecture**: a deterministic database and scheduler own all medication data and reminders, and an AI assistant sits on top as a tool-calling helper that can only *propose* changes.
 
 **Deploying:** see [docs/DEPLOY.md](docs/DEPLOY.md) (Vercel + Neon Postgres + a free scheduler, all on free tiers).
+**Prompts:** [docs/PROMPTS.md](docs/PROMPTS.md) (system prompt, tools, context window, example inputs → problems → outputs; generated from the code).
+**Security:** [docs/SECURITY.md](docs/SECURITY.md) (review, fixes, known limits, how to rotate secrets).
 
 > Portfolio project. Not a medical device and not affiliated with any company. The assistant does not diagnose, and the allergy check uses a small demo rule set, not a clinical database.
 
@@ -10,6 +12,11 @@ A mobile-first medication reminder web app for Indonesian users (UI in Bahasa In
   <img src="docs/screenshots/hari-ini.png" width="240" alt="Hari Ini screen">
   <img src="docs/screenshots/asisten.png" width="240" alt="Assistant confirmation card with allergy warning">
   <img src="docs/screenshots/kepatuhan.png" width="240" alt="Adherence dashboard">
+</p>
+<p>
+  <img src="docs/screenshots/resep.png" width="240" alt="A pasted doctor's prescription becomes daily reminders in one confirmation card">
+  <img src="docs/screenshots/simulator-alarm.png" width="240" alt="WIB scheduler simulator ringing an alarm">
+  <img src="docs/screenshots/cara-kerja.png" width="240" alt="How the assistant works: system prompt and examples">
 </p>
 
 ## Contents
@@ -21,6 +28,9 @@ A mobile-first medication reminder web app for Indonesian users (UI in Bahasa In
 - [REST API](#rest-api)
 - [Assistant tools](#assistant-tools)
 - [Indonesian language layer](#indonesian-language-layer)
+- [Prescription → daily reminders](#prescription--daily-reminders)
+- [WIB scheduler simulator and alarm](#wib-scheduler-simulator-and-alarm)
+- [System prompt and context window](#system-prompt-and-context-window)
 - [Key design decisions](#key-design-decisions)
 - [Security and clinical-safety checklist](#security--clinical-safety-checklist)
 - [Testing](#testing)
@@ -96,6 +106,8 @@ app/
   (app)/hari-ini                  Today view (main screen)
   (app)/obat, obat/baru, obat/[id]  Medication list, create, edit
   (app)/asisten                   Streaming chat assistant
+  (app)/asisten/cara-kerja        System prompt, tools, context budget, live examples
+  (app)/simulator                 WIB scheduler simulator with alarm
   (app)/kepatuhan                 Adherence dashboard
   (app)/profil                    Patient profile + notification settings
   (app)/bahasa                    "Analisis bahasa" demo of the language layer
@@ -116,12 +128,17 @@ lib/
     openrouter.ts                 Streaming client with retries/fallback
     system-prompt.ts              Indonesian safety-enforcing system prompt
     mock.ts                       Scripted assistant for no-API-key mode
+    prompt-catalog.ts             Prompt, context budget and worked examples (page + docs/PROMPTS.md)
   language/                       Indonesian language layer (rule-based, see docs/linguistic-design.md)
     normalize.ts, lexicon.ts      Informal spelling → standard forms
     time-expressions.ts           Indonesian time grammar, anchors, ambiguity
     dosage.ts                     Prescription signa (Latin + Indonesian)
     drug-names.ts                 Loanword spelling rules for drug names
     negation.ts                   Negation scope, hypotheticals, intensity
+    prescription.ts               Whole prescriptions: R/ items, signa, Roman numerals, duration
+  simulator.ts                    In-memory day replay using the real dose rules
+  security/                       Push endpoint allowlist, cross-site request check
+  client/alarm.ts                 Web Audio alarm + vibration
   notify/push.ts, notify/whatsapp.ts
   worker-tick.ts                  One scheduler tick (generate → mark missed → notify → housekeeping)
   demo.ts                         Shared demo account, rebuilt daily
@@ -194,6 +211,7 @@ Open http://localhost:3000 and press **Coba akun demo** (or log in with demo@ing
 | `npm run db:seed` | (Re)create the demo account only; other users are never touched |
 | `npm run vapid` | Generate VAPID keys |
 | `npm run eval:language` | Language-layer evaluation report |
+| `npm run docs:prompts` | Regenerate docs/PROMPTS.md from the live prompt, tools and examples |
 
 ## Data model
 
@@ -248,6 +266,7 @@ Defined once in Zod (`lib/ai/tools.ts`) and converted to JSON Schema for the mod
 | `get_patient_profile` | read | Profile + `missingFields`; shows a "profil belum lengkap" card when fields are empty |
 | `interpret_schedule` | read | Runs the Indonesian language layer on the user's wording (`setengah 9`, `abis magrib`, `3 dd 1 p.c.`) and returns times, dosage and clarification questions |
 | `create_reminder` | **mutation (proposal)** | Validates with the same schema as the REST API, runs the rule-based allergy check, re-parses the optional `sourceText` and warns on a time mismatch, stores a PendingAction, renders a confirmation card |
+| `import_prescription` | **mutation (proposal)** | Takes a whole pasted prescription or medicine list, reads every item deterministically (`lib/language/prescription.ts`), and proposes **all** daily reminders in one confirmation card. "Bila perlu" drugs are listed but not scheduled. Confirming creates them all in one transaction (all or nothing) |
 | `log_dose` | **mutation (proposal)** | `taken` / `snoozed` (15/30) / `skipped` (reason). Pre-checks the dose rules, stores a PendingAction, renders a confirmation card |
 
 Tool results sent back to the model contain only what it needs (no name, email or other users' data).
@@ -267,6 +286,7 @@ conventions. No user data is collected. Full write-up:
 | Time expressions | Period rules, `setengah`/`kurang`/`lewat`, prayer and meal anchors, ambiguity questions | `setengah 7 malam` → 18:30; `jam 7` → asks "07:00 atau 19:00?" |
 | Prescription shorthand | Latin and Indonesian signa, plus a glossary | `3 dd 1 tab p.c.` → 3× sehari, 1 tablet, sesudah makan → 07:00/12:00/19:00 |
 | Drug names | Loanword spelling rules, `-ic acid` → `asam -at`, typo tolerance | `diclofenac sodium` → natrium diklofenak |
+| Whole prescriptions | Splits `R/` items, attaches each `S …` signa line to its drug, reads Roman-numeral amounts (`No. XV` = 15), course length (`selama 5 hari`), skips the sheet header (doctor, date, patient) | `R/ Amoxicillin 500 mg No. XV / S 3 dd 1 tab p.c. selama 5 hari` → 07:00, 12:00, 19:00 for 5 days, stock 15 |
 | Negation | Negation scope with clause boundaries for the emergency check | `tidak sesak tapi dada sakit` → alarm; `gak sesak napas` → no alarm |
 
 Where it is used: the demo and LLM chatbot (new read-only tool
@@ -282,6 +302,54 @@ the baseline (v1) passes 26% and the language layer 95%, with 0 regressions
 and 8 known limitations kept visible. The cases were written by the same
 author as the rules, so this measures coverage of documented phenomena,
 **not** real-world accuracy.
+
+## Prescription → daily reminders
+
+Paste a doctor's prescription (or a pharmacy label list, one medicine per
+line) into the assistant. Example:
+
+```text
+R/ Amoxicillin 500 mg No. XV
+S 3 dd 1 tab p.c. selama 5 hari
+R/ Paracetamol 500 mg No. X
+S 3 dd 1 tab p.r.n.
+R/ Cetirizine 10 mg No. V
+S 1 dd 1 tab h.s.
+```
+
+One card proposes Amoxicillin at 07:00/12:00/19:00 WIB **every day** until
+the 5th day (stock 15) and Cetirizine at 21:00 every day (stock 5), and lists
+Paracetamol as not scheduled because it is *bila perlu*. Nothing is saved
+until **Konfirmasi**; then all reminders are created together. Allergy
+warnings still apply per drug. The reading is rule-based, so the AI model
+never invents the times; it only passes the text to the tool. Works in demo
+mode too.
+
+## WIB scheduler simulator and alarm
+
+- **`/simulator`** replays a day of reminders on a fast clock (1×, 60×, 600×)
+  with the same rules as the real scheduler (`lib/simulator.ts` reuses
+  `lib/dose-rules.ts`): rings at the scheduled WIB minute, snooze 15/30 minutes
+  (max 2), missed after 60 minutes. Uses your medicines or a sample set. Nothing
+  is saved and no notification is sent.
+- **In-app alarm** on Hari Ini ("Alarm saat aplikasi terbuka"): when a dose is
+  due while the app is open, a sound (Web Audio, no files) and vibration play
+  and a full-screen card offers "Sudah diminum" / "Tunda 15 menit". Push
+  notifications still cover the case where the app is closed.
+
+## System prompt and context window
+
+The in-app page **`/asisten/cara-kerja`** loads the real system prompt, the
+tool list and the context budget from the server code, and runs nine example
+inputs live through the deterministic layers (input → the problem it tests →
+output). `npm run docs:prompts` writes the same content to
+[docs/PROMPTS.md](docs/PROMPTS.md).
+
+Context window: the default model `openai/gpt-4o-mini` has 128,000 tokens.
+Each turn sends at most about 14,000: system prompt (~1,300), tool
+definitions (~1,300), the WIB date/time and the last 20 messages. History is
+kept short on purpose: schedules are always re-read from the database through
+tools, never from chat memory.
 
 ## Key design decisions
 
@@ -310,8 +378,11 @@ author as the rules, so this measures coverage of documented phenomena,
 - [x] Shared demo account is rebuilt daily and never touches other users; the login page warns not to enter personal data there
 - [x] Same error for unknown email and wrong password (no account enumeration)
 - [x] Chat rendering builds React elements (no `dangerouslySetInnerHTML`); CSV export neutralizes formula injection
-- [x] Security headers (nosniff, frame deny, referrer policy, permissions policy)
-- [ ] For real patients: CSP, database backups and encryption-at-rest review, account deletion/export, audit log retention policy, and a data processing review under UU PDP
+- [x] Security headers: Content-Security-Policy (same origin only, no frames), HSTS, nosniff, frame deny, referrer and permissions policy, COOP
+- [x] Cross-site API requests refused by `Origin` / `Sec-Fetch-Site` check (CSRF defense in depth)
+- [x] Push subscription URLs limited to the real browser push services (prevents server-side request forgery); max 10 devices per account
+- [x] Login takes the same time for unknown emails and wrong passwords
+- [ ] For real patients: nonce-based CSP, database backups and encryption-at-rest review, account deletion/export, audit log retention policy, and a data processing review under UU PDP
 
 **Clinical safety**
 
@@ -334,7 +405,7 @@ Health data is *data pribadi yang bersifat spesifik* (specific personal data) un
 npm test
 ```
 
-239 tests (Vitest), including integration tests against a real PostgreSQL database:
+290 tests (Vitest), including integration tests against a real PostgreSQL database:
 
 - WIB conversion, including the UTC midnight boundary and month/year rollover
 - Schedule generation (date range, `scheduleEffectiveFrom`, archived medications)
@@ -349,6 +420,9 @@ npm test
 - OpenRouter client: streaming parse, retry with backoff, fallback, timeout
 - Language layer unit tests, plus every non-limitation case of the 151-case linguistic challenge set as a regression test
 - `create_reminder` source-text cross-check (an LLM reading `setengah 9` as 09:30 gets a warning)
+- Prescription reader (R/ and signa splitting, Roman numerals, course length, bila perlu, header lines) and the `import_prescription` flow: one card, nothing saved before confirm, allergy re-check, **all-or-nothing** when the database fails mid-way
+- Scheduler simulator: rings on the WIB minute, snooze limit, missed after 60 minutes
+- Security: push endpoint allowlist, cross-site request check
 
 ```bash
 npm run eval:language   # baseline vs language layer → docs/language-evaluation.md

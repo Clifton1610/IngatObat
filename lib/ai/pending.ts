@@ -68,6 +68,21 @@ async function execute(userId: string, tool: string, args: unknown, summary: { w
     const { medication } = await createMedication(userId, { ...input, acknowledgeWarnings: true }, now);
     return `Pengingat ${medication.name} pukul ${medication.timesOfDay.join(", ")} WIB ditambahkan.`;
   }
+  if (tool === "create_reminders_batch") {
+    const items = (args as { items: unknown[] }).items.map((a) => medicationCreateSchema.parse(a));
+    const profile = await getProfile(userId);
+    const current = items.flatMap((i) => checkMedicationSafety(i, profile));
+    if (current.length > (summary.warnings?.length ?? 0)) {
+      throw new AppError(409, "safety_changed", "Profil berubah dan ada peringatan baru. Silakan minta asisten membaca ulang resepnya.");
+    }
+    // All or nothing: a prescription is never half-imported.
+    const created = await prisma.$transaction(async (tx) => {
+      const out = [];
+      for (const input of items) out.push((await createMedication(userId, { ...input, acknowledgeWarnings: true }, now, tx)).medication);
+      return out;
+    });
+    return `${created.length} pengingat harian ditambahkan: ${created.map((m) => `${m.name} (${m.timesOfDay.join(", ")})`).join("; ")}.`;
+  }
   if (tool === "log_dose") {
     const { doseId, action } = args as { doseId: string; action: DoseAction };
     const r = await applyDoseAction(userId, doseId, action, "assistant", now);

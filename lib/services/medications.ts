@@ -82,12 +82,14 @@ export async function createMedication(
   userId: string,
   input: Omit<MedicationCreateInput, "acknowledgeWarnings"> & { acknowledgeWarnings?: boolean },
   now = new Date(),
+  /** Pass a transaction client to create several medications atomically. */
+  db: Prisma.TransactionClient = prisma,
 ): Promise<{ medication: MedicationView; warnings: SafetyWarning[] }> {
   const warnings = await safetyWarningsFor(userId, input);
   if (warnings.length > 0 && !input.acknowledgeWarnings) {
     throw new AppError(409, "safety_warning", "Obat ini cocok dengan alergi/intoleransi di profil Anda.", { warnings });
   }
-  const med = await prisma.medication.create({
+  const med = await db.medication.create({
     data: {
       userId,
       name: input.name,
