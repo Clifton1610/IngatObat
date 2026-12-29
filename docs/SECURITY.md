@@ -16,6 +16,15 @@ headers, dependencies). Date: 29 December 2026.
 All four have automated tests (`tests/security.test.ts`), and the browser
 walkthrough ran with the new CSP with no console errors.
 
+## Prescription photos (added after the review)
+
+- The model only transcribes: no tools, so text written in the photo (prompt injection) cannot change anything; the prompt also says to treat it as data.
+- Explicit consent before the first upload; it can be withdrawn on the same screen.
+- Server accepts only JPEG/PNG/WebP whose bytes match the type, max 3 MB; the photo is kept in memory for one request and is never written to the database, disk or logs. The browser re-encodes it first, which removes EXIF/GPS metadata.
+- The user must fix every `[?]` (unreadable part) and confirm they compared the text with the original before it is sent; the normal Konfirmasi card still follows.
+- Rate limits: 5 photos per 10 minutes and 30 per day per account, to cap AI cost.
+- Residual risk: the photo, which may show the patient's name, is processed by OpenRouter and the model provider under their data policies. The consent screen says so and suggests covering personal details.
+
 ## Checked and OK
 
 - **Access control:** every API route calls `requireUser()` and every query is scoped by `userId`; medication/dose/pending-action lookups by id also check the owner (cross-user access returns 404).

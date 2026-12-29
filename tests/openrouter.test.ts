@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { streamChatCompletion, type LlmConfig } from "@/lib/ai/openrouter";
 
-const config: LlmConfig = { apiKey: "test", models: ["primary/model", "fallback/model"], timeoutMs: 1000, maxRetries: 2, baseUrl: "https://example.test" };
+const config: LlmConfig = { apiKey: "test", models: ["primary/model", "fallback/model"], visionModels: ["primary/model"], timeoutMs: 1000, maxRetries: 2, baseUrl: "https://example.test" };
 
 function sse(chunks: object[]): Response {
   const body = chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n";

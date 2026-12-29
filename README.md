@@ -16,7 +16,7 @@ A mobile-first medication reminder web app for Indonesian users (UI in Bahasa In
 <p>
   <img src="docs/screenshots/resep.png" width="240" alt="A pasted doctor's prescription becomes daily reminders in one confirmation card">
   <img src="docs/screenshots/simulator-alarm.png" width="240" alt="WIB scheduler simulator ringing an alarm">
-  <img src="docs/screenshots/cara-kerja.png" width="240" alt="How the assistant works: system prompt and examples">
+  <img src="docs/screenshots/foto-resep.png" width="240" alt="Prescription photo: check and edit the transcription before sending">
 </p>
 
 ## Contents
@@ -28,7 +28,7 @@ A mobile-first medication reminder web app for Indonesian users (UI in Bahasa In
 - [REST API](#rest-api)
 - [Assistant tools](#assistant-tools)
 - [Indonesian language layer](#indonesian-language-layer)
-- [Prescription → daily reminders](#prescription--daily-reminders)
+- [Prescription → daily reminders](#prescription--daily-reminders) (typed or from a photo)
 - [WIB scheduler simulator and alarm](#wib-scheduler-simulator-and-alarm)
 - [System prompt and context window](#system-prompt-and-context-window)
 - [Key design decisions](#key-design-decisions)
@@ -325,6 +325,20 @@ warnings still apply per drug. The reading is rule-based, so the AI model
 never invents the times; it only passes the text to the tool. Works in demo
 mode too.
 
+**From a photo.** The 📷 button in the chat reads a photo or screenshot of a
+prescription or pharmacy label with an image-capable model (e.g.
+`openai/gpt-6-luna`), then:
+
+1. asks for consent once (the photo goes to the AI provider; IngatObat never stores it, and re-encoding the photo in the browser removes its GPS/EXIF data),
+2. shows the transcription for the user to **check and edit**; anything unreadable is written `[?]`, and sending is blocked until every `[?]` is fixed and the user ticks "Saya sudah mencocokkan…",
+3. sends the checked text through the same prescription reader and Konfirmasi card as typed text.
+
+The model only transcribes (no tools, temperature 0, told to ignore text in
+the photo that looks like instructions and to skip patient details). Needs
+`OPENROUTER_API_KEY`; in demo mode the button explains how to type the
+prescription instead. Handwritten prescriptions are often misread, which is
+why the review step cannot be skipped.
+
 ## WIB scheduler simulator and alarm
 
 - **`/simulator`** replays a day of reminders on a fast clock (1×, 60×, 600×)
@@ -345,8 +359,8 @@ inputs live through the deterministic layers (input → the problem it tests →
 output). `npm run docs:prompts` writes the same content to
 [docs/PROMPTS.md](docs/PROMPTS.md).
 
-Context window: the default model `openai/gpt-4o-mini` has 128,000 tokens.
-Each turn sends at most about 14,000: system prompt (~1,300), tool
+Context window: depends on the model. `openai/gpt-6-luna` has about
+1,050,000 tokens and `openai/gpt-4o-mini` 128,000. Each turn sends at most about 14,000: system prompt (~1,300), tool
 definitions (~1,300), the WIB date/time and the last 20 messages. History is
 kept short on purpose: schedules are always re-read from the database through
 tools, never from chat memory.
@@ -382,6 +396,7 @@ tools, never from chat memory.
 - [x] Cross-site API requests refused by `Origin` / `Sec-Fetch-Site` check (CSRF defense in depth)
 - [x] Push subscription URLs limited to the real browser push services (prevents server-side request forgery); max 10 devices per account
 - [x] Login takes the same time for unknown emails and wrong passwords
+- [x] Prescription photos: explicit consent, JPEG/PNG/WebP checked by their bytes (max 3 MB), never stored or logged, EXIF removed in the browser, 5 per 10 minutes and 30 per day per account, model has no tools
 - [ ] For real patients: nonce-based CSP, database backups and encryption-at-rest review, account deletion/export, audit log retention policy, and a data processing review under UU PDP
 
 **Clinical safety**
@@ -405,7 +420,7 @@ Health data is *data pribadi yang bersifat spesifik* (specific personal data) un
 npm test
 ```
 
-290 tests (Vitest), including integration tests against a real PostgreSQL database:
+308 tests (Vitest), including integration tests against a real PostgreSQL database:
 
 - WIB conversion, including the UTC midnight boundary and month/year rollover
 - Schedule generation (date range, `scheduleEffectiveFrom`, archived medications)
@@ -423,6 +438,7 @@ npm test
 - Prescription reader (R/ and signa splitting, Roman numerals, course length, bila perlu, header lines) and the `import_prescription` flow: one card, nothing saved before confirm, allergy re-check, **all-or-nothing** when the database fails mid-way
 - Scheduler simulator: rings on the WIB minute, snooze limit, missed after 60 minutes
 - Security: push endpoint allowlist, cross-site request check
+- Prescription photos: file-type checks by bytes, consent required, request sent to the vision model with no tools, `[?]` handling, fallback model, nothing stored, rate limit
 
 ```bash
 npm run eval:language   # baseline vs language layer → docs/language-evaluation.md
@@ -430,4 +446,4 @@ npm run eval:language   # baseline vs language layer → docs/language-evaluatio
 
 ## Out of scope / future work
 
-Pill/prescription photo upload (with consent and human review, no autonomous OCR dosing), caregiver read-only share links, actual SMS/WhatsApp sending (a stub interface exists in `lib/notify/whatsapp.ts`), a drug interaction database, multi-time-zone support (WITA/WIT), "every N hours" schedules, and native mobile apps.
+On-device reading of photos without an AI key, caregiver read-only share links, actual SMS/WhatsApp sending (a stub interface exists in `lib/notify/whatsapp.ts`), a drug interaction database, multi-time-zone support (WITA/WIT), "every N hours" schedules, and native mobile apps.

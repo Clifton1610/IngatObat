@@ -13,6 +13,7 @@ import { parsePrescription } from "../language/prescription";
 import { analyzeRedFlags, redFlagResponse } from "../safety";
 import { llmConfigFromEnv } from "./openrouter";
 import { contextMessage, SYSTEM_PROMPT } from "./system-prompt";
+import { VISION_PROMPT } from "./photo";
 import { toolDefinitions } from "./tools";
 
 /** Must match lib/ai/chat.ts and lib/validation.ts. */
@@ -22,6 +23,7 @@ export const MAX_TOOL_ROUNDS = 4;
 
 /** Context windows of models this app is tested with (tokens). */
 export const KNOWN_CONTEXT_WINDOWS: Record<string, number> = {
+  "openai/gpt-6-luna": 1_050_000,
   "openai/gpt-4o-mini": 128_000,
   "openai/gpt-4o": 128_000,
 };
@@ -35,6 +37,7 @@ export const estimateTokens = (text: string) => Math.ceil(text.length / 3.5);
 
 export interface PromptBudget {
   models: string[];
+  visionModels: string[];
   mode: "llm" | "mock";
   contextWindow: number | null;
   systemPromptTokens: number;
@@ -54,6 +57,7 @@ export function promptBudget(now = new Date(), env: NodeJS.ProcessEnv = process.
   const historyMaxTokens = HISTORY_LIMIT * estimateTokens("x".repeat(MAX_MESSAGE_CHARS));
   return {
     models,
+    visionModels: config?.visionModels ?? models,
     mode: config ? "llm" : "mock",
     contextWindow: KNOWN_CONTEXT_WINDOWS[models[0]] ?? null,
     systemPromptTokens,
@@ -242,6 +246,14 @@ export function promptReportMarkdown(now = new Date()): string {
   out.push("");
   out.push("```text");
   out.push(contextMessage(now).replace(/sekarang .*/, "sekarang <hari, tanggal>, pukul <HH:mm> WIB."));
+  out.push("```");
+  out.push("");
+  out.push("## Prompt membaca foto resep");
+  out.push("");
+  out.push("Dipakai oleh `POST /api/prescription/photo`. Model hanya menyalin teks (tanpa tool); pengguna memeriksa dan mengedit hasilnya, lalu teks itu masuk ke pembaca resep dan kartu Konfirmasi seperti resep yang diketik.");
+  out.push("");
+  out.push("```text");
+  out.push(VISION_PROMPT);
   out.push("```");
   out.push("");
   out.push("## Tool");

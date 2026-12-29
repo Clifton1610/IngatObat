@@ -4,6 +4,7 @@ import { Spinner } from "@/components/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatCard, ChatStreamEvent } from "@/lib/ai/cards";
 import { api } from "@/lib/client/api";
+import { PhotoPrescription } from "@/components/chat/PhotoPrescription";
 import { ChatCardView } from "@/components/chat/ChatCards";
 import { RichText } from "@/components/chat/RichText";
 import { IconAlert, IconSend } from "@/components/icons";
@@ -190,6 +191,7 @@ export default function AssistantPage() {
           send(input);
         }}
       >
+        <PhotoPrescription aiEnabled={mode === "llm"} disabled={busy || !loaded} onSend={send} />
         <label htmlFor="chat-input" className="sr-only">Tulis pesan</label>
         <textarea
           id="chat-input"

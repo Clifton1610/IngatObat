@@ -3,6 +3,7 @@ import Link from "next/link";
 import { PROMPT_EXAMPLES, promptBudget } from "@/lib/ai/prompt-catalog";
 import { contextMessage, SYSTEM_PROMPT } from "@/lib/ai/system-prompt";
 import { toolDefinitions } from "@/lib/ai/tools";
+import { VISION_PROMPT } from "@/lib/ai/photo";
 import { Card, PageHeader } from "@/components/ui";
 
 export const metadata: Metadata = { title: "Cara kerja asisten" };
@@ -37,6 +38,8 @@ export default function HowItWorksPage() {
           <dd className="font-medium">{b.mode === "llm" ? "Model AI (OpenRouter)" : "Mode demo (berbasis aturan, tanpa model AI)"}</dd>
           <dt className="text-slate-500">Model</dt>
           <dd className="font-medium break-all">{b.models.join(" → cadangan: ")}</dd>
+          <dt className="text-slate-500">Model foto</dt>
+          <dd className="font-medium break-all">{b.mode === "llm" ? b.visionModels[0] : "nonaktif (mode demo)"}</dd>
           <dt className="text-slate-500">Jendela konteks</dt>
           <dd className="font-medium">{b.contextWindow ? `${fmt(b.contextWindow)} token` : "lihat halaman model di OpenRouter"}</dd>
         </dl>
@@ -64,6 +67,18 @@ export default function HowItWorksPage() {
         <details className="mt-3">
           <summary className="min-h-11 cursor-pointer content-center font-semibold text-brand-700">Tampilkan prompt sistem lengkap</summary>
           <pre className="mt-2 max-h-[28rem] overflow-auto whitespace-pre-wrap rounded-xl bg-slate-900 p-3 text-xs leading-relaxed text-slate-100">{SYSTEM_PROMPT}</pre>
+        </details>
+      </Card>
+
+      <Card>
+        <h2 className="text-lg font-bold">Prompt membaca foto resep</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Model hanya menyalin teks dari foto, tanpa tool. Anda memeriksa dan mengedit teksnya; bagian [?] harus dilengkapi
+          sebelum dikirim. Foto tidak disimpan.
+        </p>
+        <details className="mt-2">
+          <summary className="min-h-11 cursor-pointer content-center font-semibold text-brand-700">Tampilkan prompt foto</summary>
+          <pre className="mt-2 whitespace-pre-wrap rounded-xl bg-slate-900 p-3 text-xs leading-relaxed text-slate-100">{VISION_PROMPT}</pre>
         </details>
       </Card>
 

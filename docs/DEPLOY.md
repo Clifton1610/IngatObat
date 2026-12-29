@@ -53,7 +53,12 @@ You don't need to create any tables: the first deploy does that.
    | `VAPID_PUBLIC_KEY` | your VAPID public key |
    | `VAPID_PRIVATE_KEY` | your VAPID private key |
    | `DEMO_ACCOUNT` | `true` (shows the "Coba akun demo" button; use `false` to hide it) |
-   | `OPENROUTER_API_KEY` | *optional*: enables the real AI assistant |
+   | `OPENROUTER_API_KEY` | *optional*: enables the real AI assistant and prescription photos |
+   | `OPENROUTER_MODEL_PRIMARY` | e.g. `openai/gpt-6-luna` (tools + images) |
+   | `OPENROUTER_MODEL_FALLBACK` | e.g. `openai/gpt-4o-mini` |
+
+   Set a monthly credit limit on the key in OpenRouter (Settings → Keys) so a
+   public demo can never cost more than you plan.
 
    Tip: you can paste several `NAME=value` lines into the first Name box at once,
    and Vercel splits them into separate variables.

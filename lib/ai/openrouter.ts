@@ -13,9 +13,14 @@
  * the browser.
  */
 
+/** Multimodal message part (OpenAI format): text, or an image as a data URL. */
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string; detail?: "low" | "high" | "auto" } };
+
 export interface ChatMessageParam {
   role: "system" | "user" | "assistant" | "tool";
-  content: string | null;
+  content: string | null | ContentPart[];
   tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
   tool_call_id?: string;
 }
@@ -33,6 +38,10 @@ export type StreamChunk =
 export interface LlmConfig {
   apiKey: string;
   models: string[];
+  /** Models used to read photos (must accept image input). Defaults to `models`. */
+  visionModels: string[];
+  /** Optional `reasoning.effort` for reasoning models (e.g. "none", "low"). */
+  reasoningEffort?: string;
   timeoutMs: number;
   maxRetries: number;
   baseUrl: string;
@@ -51,9 +60,13 @@ export function llmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfi
   const models = [env.OPENROUTER_MODEL_PRIMARY, env.OPENROUTER_MODEL_FALLBACK]
     .map((m) => m?.trim())
     .filter((m): m is string => Boolean(m));
+  const chatModels = models.length ? models : ["openai/gpt-4o-mini"];
+  const vision = env.OPENROUTER_VISION_MODEL?.trim();
   return {
     apiKey,
-    models: models.length ? models : ["openai/gpt-4o-mini"],
+    models: chatModels,
+    visionModels: vision ? [vision, ...chatModels.filter((m) => m !== vision)] : chatModels,
+    reasoningEffort: env.OPENROUTER_REASONING_EFFORT?.trim() || undefined,
     timeoutMs: Number(env.OPENROUTER_TIMEOUT_MS) || 30_000,
     maxRetries: Number.isFinite(Number(env.OPENROUTER_MAX_RETRIES)) ? Number(env.OPENROUTER_MAX_RETRIES) : 2,
     baseUrl: env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1",
@@ -69,6 +82,8 @@ export interface StreamOptions {
   messages: ChatMessageParam[];
   tools?: ToolDefinition[];
   temperature?: number;
+  /** Override the model list for this request (e.g. vision models). */
+  models?: string[];
   signal?: AbortSignal;
   /** Injected for tests. */
   fetchImpl?: typeof fetch;
@@ -82,7 +97,7 @@ export async function* streamChatCompletion(config: LlmConfig, opts: StreamOptio
   const wait = opts.sleepImpl ?? sleep;
   let lastError: unknown = null;
 
-  for (const model of config.models) {
+  for (const model of opts.models ?? config.models) {
     for (let attempt = 0; attempt <= config.maxRetries; attempt++) {
       // The caller's deadline/cancel ends everything: no more retries or fallback models.
       if (opts.signal?.aborted) throw new LlmError("Dibatalkan", false);
@@ -129,6 +144,7 @@ async function fetchWithTimeout(doFetch: typeof fetch, config: LlmConfig, model:
         messages: opts.messages,
         ...(opts.tools?.length ? { tools: opts.tools, tool_choice: "auto", parallel_tool_calls: false } : {}),
         temperature: opts.temperature ?? 0.3,
+        ...(config.reasoningEffort ? { reasoning: { effort: config.reasoningEffort } } : {}),
         stream: true,
       }),
     });
